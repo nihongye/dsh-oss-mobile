@@ -1,5 +1,5 @@
 /* Offline shell for DSH Mobile. Data always comes from OSS, never from this cache. */
-const CACHE = 'dsh-mobile-shell-v12'
+const CACHE = 'dsh-mobile-shell-v14'
 const SHELL = [
   './',
   './index.html',

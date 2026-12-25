@@ -49,6 +49,8 @@ const state = {
   renderDeferred: false,
   contentKey: null,
   collapsedGroups: new Set(),
+  artifactPreview: null,
+  sheetKey: null,
 }
 
 /* ------------------------------------------------------------------ */
@@ -577,6 +579,8 @@ function resetRuntime() {
   state.renderDeferred = false
   state.contentKey = null
   state.collapsedGroups = new Set()
+  state.artifactPreview = null
+  state.sheetKey = null
   state.initializing = true
 }
 
@@ -1045,25 +1049,61 @@ async function answerQuestion(pending) {
   }
 }
 
+function artifactMime(artifact) {
+  const explicit = String(artifact?.mime || '').split(';')[0].trim().toLowerCase()
+  if (explicit && explicit !== 'application/octet-stream') return explicit
+  const name = String(artifact?.name || '').toLowerCase()
+  if (name.endsWith('.svg')) return 'image/svg+xml'
+  if (name.endsWith('.png')) return 'image/png'
+  if (name.endsWith('.jpg') || name.endsWith('.jpeg')) return 'image/jpeg'
+  if (name.endsWith('.gif')) return 'image/gif'
+  if (name.endsWith('.webp')) return 'image/webp'
+  if (name.endsWith('.html') || name.endsWith('.htm')) return 'text/html'
+  if (name.endsWith('.md') || name.endsWith('.markdown')) return 'text/markdown'
+  if (name.endsWith('.json')) return 'application/json'
+  if (name.endsWith('.csv')) return 'text/csv'
+  if (name.endsWith('.txt') || name.endsWith('.log')) return 'text/plain'
+  if (name.endsWith('.js') || name.endsWith('.mjs')) return 'text/javascript'
+  if (name.endsWith('.ts')) return 'text/typescript'
+  if (name.endsWith('.css')) return 'text/css'
+  if (name.endsWith('.xml')) return 'application/xml'
+  if (name.endsWith('.yml') || name.endsWith('.yaml')) return 'text/yaml'
+  return explicit || 'application/octet-stream'
+}
+
+function artifactKind(artifact) {
+  const mime = artifactMime(artifact)
+  const name = String(artifact?.name || '').toLowerCase()
+  if (mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg)$/.test(name)) return 'image'
+  if (mime === 'text/html' || /\.html?$/.test(name)) return 'html'
+  if (mime.startsWith('text/') || mime.includes('json') || mime.includes('xml') || mime === 'application/xml'
+    || /\.(txt|md|markdown|json|csv|tsv|log|js|mjs|ts|css|xml|ya?ml|ini|conf|sh|py)$/.test(name)) return 'text'
+  return null
+}
+
+async function fetchArtifactBytes(artifact) {
+  if (!state.meta) throw new Error('尚未连接设备')
+  const response = await ossRequest('GET', `${state.meta.prefix}artifacts/${artifact.id}`, {})
+  if (!response.ok) throw new Error(`HTTP ${response.status} ${await ossErrorText(response)}`)
+  const packet = new Uint8Array(await response.arrayBuffer())
+  const key = await getAesKey()
+  return decryptBinary(key, `artifact:${artifact.id}`, packet)
+}
+
 async function downloadArtifact(artifact) {
   try {
-    if (!state.meta) throw new Error('尚未连接设备')
-    const response = await ossRequest('GET', `${state.meta.prefix}artifacts/${artifact.id}`, {})
-    if (!response.ok) throw new Error(`HTTP ${response.status} ${await ossErrorText(response)}`)
-    const packet = new Uint8Array(await response.arrayBuffer())
-    const key = await getAesKey()
-    const plain = await decryptBinary(key, `artifact:${artifact.id}`, packet)
+    const plain = await fetchArtifactBytes(artifact)
     if (window.DshAndroid && typeof window.DshAndroid.saveDownload === 'function') {
       const saved = window.DshAndroid.saveDownload(
         artifact.name || 'artifact',
-        artifact.mime || 'application/octet-stream',
+        artifactMime(artifact),
         b64encode(plain),
       )
       if (!saved) throw new Error('保存到手机下载目录失败')
       toast(`已保存：${saved}`, 'ok')
       return
     }
-    const blob = new Blob([plain], { type: artifact.mime || 'application/octet-stream' })
+    const blob = new Blob([plain], { type: artifactMime(artifact) })
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
     anchor.href = url
@@ -1077,6 +1117,117 @@ async function downloadArtifact(artifact) {
   } catch (error) {
     toast(`下载失败：${error.message || error}`, 'bad')
   }
+}
+
+function closeArtifactPreview() {
+  if (state.artifactPreview?.url) {
+    try { URL.revokeObjectURL(state.artifactPreview.url) } catch { /* ignore */ }
+  }
+  state.artifactPreview = null
+  render()
+}
+
+async function openArtifactPreview(artifact) {
+  const kind = artifactKind(artifact)
+  if (!kind) return
+  if (state.artifactPreview?.url) {
+    try { URL.revokeObjectURL(state.artifactPreview.url) } catch { /* ignore */ }
+  }
+  const preview = { artifact, kind, status: 'loading', url: null, text: '', truncated: false, error: '' }
+  state.artifactPreview = preview
+  render()
+  try {
+    const plain = await fetchArtifactBytes(artifact)
+    if (state.artifactPreview !== preview) return
+    if (kind === 'image') {
+      preview.url = URL.createObjectURL(new Blob([plain], { type: artifactMime(artifact) }))
+      preview.status = 'ready'
+    } else {
+      const limit = kind === 'html' ? 1024 * 1024 : 512 * 1024
+      let bytes = plain
+      if (bytes.length > limit) {
+        bytes = bytes.subarray(0, limit)
+        preview.truncated = true
+      }
+      let text = new TextDecoder('utf-8').decode(bytes)
+      if (artifactMime(artifact).includes('json')) {
+        try { text = JSON.stringify(JSON.parse(text), null, 2) } catch { /* keep raw text */ }
+      }
+      preview.text = text
+      if (kind === 'html') {
+        preview.url = URL.createObjectURL(new Blob([text], { type: 'text/html; charset=utf-8' }))
+      }
+      preview.status = 'ready'
+    }
+    render()
+  } catch (error) {
+    if (state.artifactPreview !== preview) return
+    preview.status = 'error'
+    preview.error = error?.message || String(error)
+    render()
+  }
+}
+
+function renderArtifactPreview() {
+  const preview = state.artifactPreview
+  if (!preview) return null
+  const artifact = preview.artifact
+  const mime = artifactMime(artifact)
+  let body = null
+  if (preview.status === 'loading') {
+    body = h('div', { class: 'artifact-preview-state' }, '正在读取产物…')
+  } else if (preview.status === 'error') {
+    body = h('div', { class: 'artifact-preview-state' },
+      h('div', { class: 'artifact-preview-error' }, `无法预览：${preview.error || '未知错误'}`),
+      h('button', { type: 'button', class: 'chip-btn', onClick: () => { void openArtifactPreview(artifact) } }, '重试'),
+    )
+  } else if (preview.kind === 'image' && preview.url) {
+    body = h('div', { class: 'artifact-preview-image-wrap' },
+      h('img', { src: preview.url, alt: artifact.name || '图片产物', class: 'artifact-preview-image' }),
+    )
+  } else if (preview.kind === 'html' && preview.url) {
+    body = h('div', { class: 'artifact-preview-html-wrap' },
+      preview.truncated
+        ? h('div', { class: 'artifact-preview-note' }, '文件较大，仅预览前 1 MiB。下载可查看完整内容。')
+        : null,
+      h('iframe', {
+        class: 'artifact-preview-frame',
+        src: preview.url,
+        title: `HTML 预览：${artifact.name || '产物'}`,
+        sandbox: 'allow-scripts allow-forms allow-modals allow-popups',
+        referrerpolicy: 'no-referrer',
+        loading: 'eager',
+      }),
+    )
+  } else {
+    const markdown = preview.kind === 'text' && (mime === 'text/markdown' || /\.md$/i.test(artifact.name || '') || /\.markdown$/i.test(artifact.name || ''))
+    body = h('div', { class: 'artifact-preview-text-wrap' },
+      preview.truncated
+        ? h('div', { class: 'artifact-preview-note' }, '文件较大，仅预览前 512 KiB。下载可查看完整内容。')
+        : null,
+      markdown
+        ? h('div', { class: 'artifact-preview-markdown' }, renderMarkdown(preview.text))
+        : h('pre', { class: 'artifact-preview-text' }, preview.text),
+    )
+  }
+  return h('div', {
+    class: 'artifact-preview-backdrop',
+    onClick: (event) => { if (event.target === event.currentTarget) closeArtifactPreview() },
+  },
+    h('div', {
+      class: 'artifact-preview', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'artifact-preview-title',
+    },
+      h('div', { class: 'artifact-preview-head' },
+        h('div', { class: 'artifact-preview-heading' },
+          h('div', { class: 'artifact-preview-title', id: 'artifact-preview-title' }, artifact.name || artifact.id || '产物'),
+          h('div', { class: 'artifact-preview-meta' }, `${mime} · ${fmtBytes(artifact.size)}`),
+        ),
+        h('button', { type: 'button', class: 'chip-btn', onClick: () => { void downloadArtifact(artifact) } }, '下载'),
+        h('button', { type: 'button', class: 'chip-btn', 'aria-label': '关闭预览', onClick: closeArtifactPreview }, '关闭'),
+      ),
+      h('div', { class: `artifact-preview-body artifact-preview-body-${preview.kind}` }, body),
+    ),
+  )
 }
 
 /* ------------------------------------------------------------------ */
@@ -1694,11 +1845,22 @@ function renderArtifacts(artifacts) {
   if (unique.length === 0) return null
   return h('div', { class: 'artifacts' },
     h('div', { class: 'small', style: { fontWeight: 600 } }, '产物'),
-    ...unique.map(artifact => h('div', { class: 'artifact-row', key: artifact.id },
-      h('div', { class: 'a-name' }, artifact.name || artifact.id),
-      h('div', { class: 'a-size' }, fmtBytes(artifact.size)),
-      h('button', { type: 'button', class: 'chip-btn', onClick: () => { void downloadArtifact(artifact) } }, '下载'),
-    )),
+    ...unique.map(artifact => {
+      const kind = artifactKind(artifact)
+      const label = artifact.name || artifact.id
+      const nameNode = kind
+        ? h('button', {
+            type: 'button', class: 'a-name a-name-button',
+            onClick: () => { void openArtifactPreview(artifact) },
+          }, label)
+        : h('div', { class: 'a-name' }, label)
+      return h('div', { class: 'artifact-row', key: artifact.id },
+        nameNode,
+        h('div', { class: 'a-size' }, fmtBytes(artifact.size)),
+        kind ? h('button', { type: 'button', class: 'chip-btn', onClick: () => { void openArtifactPreview(artifact) } }, '预览') : null,
+        h('button', { type: 'button', class: 'chip-btn', onClick: () => { void downloadArtifact(artifact) } }, '下载'),
+      )
+    }),
   )
 }
 
@@ -2236,11 +2398,22 @@ function render(force = true) {
     appendChildren(regions.content, [renderContent()])
     state.contentKey = backgroundContentKey()
   }
-  if (state.showDeviceSheet) {
+  const sheetKey = JSON.stringify({
+    device: state.showDeviceSheet === true,
+    preview: state.artifactPreview ? {
+      id: state.artifactPreview.artifact.id,
+      status: state.artifactPreview.status,
+      error: state.artifactPreview.error || '',
+      truncated: state.artifactPreview.truncated === true,
+    } : null,
+  })
+  if (force || sheetKey !== state.sheetKey) {
     regions.sheet.replaceChildren()
-    appendChildren(regions.sheet, [renderDeviceSheet()])
-  } else {
-    regions.sheet.replaceChildren()
+    const sheets = []
+    if (state.showDeviceSheet) sheets.push(renderDeviceSheet())
+    if (state.artifactPreview) sheets.push(renderArtifactPreview())
+    appendChildren(regions.sheet, sheets)
+    state.sheetKey = sheetKey
   }
   let composerMeta = null
   if (currentPairing() && state.index) {
@@ -2317,6 +2490,10 @@ async function boot() {
     if (location.hash.startsWith('#pair=')) void adoptFromLocationHash()
   })
   window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && state.artifactPreview) {
+      closeArtifactPreview()
+      return
+    }
     if (event.key === 'Escape' && state.showDeviceSheet) {
       state.showDeviceSheet = false
       render()

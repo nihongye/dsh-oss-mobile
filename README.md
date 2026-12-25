@@ -29,7 +29,7 @@ The repository also contains an optional Android WebView wrapper that bundles th
    Add `--tls-cert cert.pem --tls-key key.pem` for HTTPS. Plain LAN HTTP works for QR-photo pairing and uses the bundled pure-JS crypto fallback; HTTPS or localhost is needed for live camera scanning and Service Worker installation.
 5. On the phone, open `http://<LAN-IP>:4173/` (or the HTTPS URL), pair by QR code, QR image or pasted pairing link, and select the computer.
 
-The phone can browse sessions grouped by DSH Workspaces (matching the default desktop sidebar grouping and order), collapse groups, follow the live timeline including Assistant narration, answer approvals/questions, change model/permission mode, upload files, use `/` commands, view queued messages, and download presented artifacts. See [`dsh-oss-mobile/README.md`](dsh-oss-mobile/README.md) for the full protocol and limitation list.
+The phone can browse sessions grouped by DSH Workspaces (matching the default desktop sidebar grouping and order), collapse groups, follow the live timeline including Assistant narration, answer approvals/questions, change model/permission mode, upload files, use `/` commands, view queued messages, and preview or download presented artifacts (images, text/Markdown/Code, and sandboxed HTML). See [`dsh-oss-mobile/README.md`](dsh-oss-mobile/README.md) for the full protocol and limitation list.
 
 ### Android app (optional)
 
