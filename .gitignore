@@ -12,6 +12,7 @@
 /android/assets/www/
 /android/res/drawable/ic_launcher.png
 /android/dshmobile-debug.keystore
+/dsh-oss-mobile/pwa/public/DSH-Mobile.apk
 
 # Dependencies / editor / OS files
 node_modules/
