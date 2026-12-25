@@ -1,0 +1,59 @@
+# DSH OSS Mobile — Verification Summary
+
+Last updated: 2026-12-25
+
+This is a sanitized technical verification summary. It intentionally omits local paths, account identifiers, bucket names, device IDs, pairing keys and private session content.
+
+## Components
+
+- **Host bundle**: `dsh-oss-mobile` — DSH Web Host plugin with settings page (`OSS 手机桥`), QR/pairing, bridge runtime, STS/OSS transport, timeline projection, approvals/questions, queue and live-phase publication.
+- **Phone PWA**: no build step; served by `pwa/bin.mjs` (also exposed as the `dsh-oss-mobile` bin).
+- **Android wrapper**: `android/` — a minimal WebView activity that bundles the PWA assets and targets Android API 37 (minSdk 24).
+
+## Verified behavior
+
+1. **Unit tests**: 17 tests pass via `npm test`, covering:
+   - AES-256-GCM JSON/binary envelopes and AAD binding;
+   - event-ordered timeline and aggregate process cards without leaking raw reasoning, tool arguments or tool results;
+   - text/JSON credential file parsing with dummy fixture data;
+   - approval/question races (phone answer wins and settles local UI);
+   - queue extraction, queued-send paths and `steerQueued`;
+   - assistant-stream phase tracking;
+   - command dispatch and settings-client pending-UI settlement.
+
+2. **Aliyun STS + OSS protocol**:
+   - STS AssumeRole with a private bucket; bootstrap object public-read and all other objects private;
+   - encrypted bootstrap refresh and conditional index/session GETs (200/304);
+   - artifact encryption/upload/download;
+   - CORS preflight and missing-rule reporting in the connection wizard.
+
+3. **Phone PWA end-to-end** (desktop Chromium, mobile viewport, including the pure-JS crypto fallback):
+   - pairing by pasted link and QR image; multiple device switching; reload retains pairing;
+   - session list, event timeline, process card collapse/expand, safe Markdown rendering;
+   - slash-command candidates and command execution; file attachments and uploads;
+   - new-session creation from the phone;
+   - approval and question cards answered from the phone, with local pending UI settlement;
+   - queued message display with `立即发送`; steering moves the item into the already-steering group;
+   - live phase display (`thinking`, generating, preparing tool, executing tool) with tool names only;
+   - artifact download and Service Worker/offline shell under HTTPS.
+
+4. **Android shell**:
+   - targets API 37 (minSdk 24), installs and launches on an Android 17 device;
+   - loads bundled assets from a virtual HTTPS origin, avoiding dependency on the host PWA server;
+   - edge-to-edge insets handled; file picker and artifact download bridge verified structurally;
+   - asset responses are non-cacheable at the WebView layer so an APK update always brings the latest PWA JS/CSS.
+
+5. **Rendering/update behavior**:
+   - the composer is persistent and outside the main content render root;
+   - background polling updates the session view using a content signature, avoiding timeline DOM replacement when only live status or relative timestamps change;
+   - automated tests confirmed input focus, text and DOM node identity are preserved while index updates arrive;
+   - queued-message updates appear in the current session without leaving and re-entering it.
+
+## Not verified / limitations
+
+- Live camera QR scanning was exercised only via QR image upload; HTTPS is required for camera access on phones.
+- Publishing to npm has not been done; running from a checkout or a packed tarball is supported.
+- Multi-computer switching was verified against a second snapshot bridge, not two simultaneously running Host processes.
+- Bucket CORS must pre-exist; the wizard tests it but does not modify bucket policy.
+- Goal editing, arbitrary queue edits/removal, and forking are intentionally not exposed on the phone.
+- Android builds need a local Android SDK and JDK; the APK is not distributed in this repository.

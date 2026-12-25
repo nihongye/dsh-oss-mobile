@@ -1,0 +1,148 @@
+process.env.DSH_HOME = '/tmp/dsh-oss-mobile-test-home'
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { encryptJson, decryptJson, encryptBinary, decryptBinary, randomBytes } from '../lib/crypto.js'
+import { buildTimeline } from '../lib/timeline.js'
+import { parseCredentialFile, resolveSettings } from '../lib/credential.js'
+import { Bridge } from '../lib/bridge.js'
+
+test('AES-256-GCM JSON and binary envelopes round-trip and bind AAD', () => {
+  const key = randomBytes(32)
+  const env = encryptJson(key, 'index', { text: '你好', list: [1, 2, 3] })
+  assert.deepEqual(decryptJson(key, 'index', env), { text: '你好', list: [1, 2, 3] })
+  assert.throws(() => decryptJson(key, 'other', env), /AAD|decryption/)
+  assert.throws(() => decryptJson(randomBytes(32), 'index', env), /decryption/)
+  const packet = encryptBinary(key, 'artifact:x', Buffer.from('binary-bytes'))
+  assert.equal(decryptBinary(key, 'artifact:x', packet).toString(), 'binary-bytes')
+  assert.throws(() => decryptBinary(key, 'artifact:y', packet))
+})
+
+test('timeline is event-ordered and process cards aggregate without leaking raw reasoning or tool args', () => {
+  const events = [
+    { seq: 1, type: 'step/start', time: 100, data: { turn: 1, step: 1 } },
+    { seq: 2, type: 'user/message', time: 110, data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'first' }] } },
+    { seq: 3, type: 'assistant/message', time: 120, data: { turn: 1, step: 1, message: { role: 'assistant', content: [
+      { type: 'reasoning', text: 'secret chain of thought' },
+      { type: 'tool-call', id: 'c1', name: 'bash', arguments: '{"command":"secret-arg"}' },
+    ] } } },
+    { seq: 4, type: 'tool/call', time: 125, data: { turn: 1, step: 1, callId: 'c1', name: 'bash', arguments: '{"command":"secret-arg"}' } },
+    { seq: 5, type: 'tool/result', time: 130, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'secret-result' }] } } },
+    { seq: 6, type: 'assistant/message', time: 140, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'intermediate narration' }] } } },
+    { seq: 7, type: 'user/message', time: 150, data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'second' }] } },
+    { seq: 8, type: 'assistant/message', time: 160, data: { turn: 1, step: 2, message: { role: 'assistant', content: [
+      { type: 'reasoning', text: 'more hidden reasoning' },
+      { type: 'tool-call', id: 'c2', name: 'read', arguments: '{"path":"secret"}' },
+    ] } } },
+    { seq: 9, type: 'tool/call', time: 165, data: { turn: 1, step: 2, callId: 'c2', name: 'read', arguments: '{"path":"secret"}' } },
+    { seq: 10, type: 'assistant/message', time: 180, data: { turn: 1, step: 3, message: { role: 'assistant', content: [{ type: 'text', text: 'final answer' }] } } },
+  ]
+  const timeline = buildTimeline(events)
+  assert.deepEqual(timeline.items.map(item => item.type), ['user', 'process', 'assistant', 'user', 'process', 'assistant'])
+  assert.equal(timeline.items[0].text, 'first')
+  assert.equal(timeline.items[1].steps, 1)
+  assert.equal(timeline.items[1].toolCalls, 1)
+  assert.deepEqual(timeline.items[1].toolCounts, { bash: 1 })
+  assert.equal(timeline.items[1].thinkingSegments, 1)
+  assert.equal(timeline.items[1].thinkingChars, 'secret chain of thought'.length)
+  assert.equal(timeline.items[2].text, 'intermediate narration')
+  assert.equal(timeline.items[3].text, 'second')
+  assert.equal(timeline.items[4].steps, 1)
+  assert.deepEqual(timeline.items[4].toolCounts, { read: 1 })
+  assert.equal(timeline.items[5].text, 'final answer')
+  const serialized = JSON.stringify(timeline)
+  assert.equal(serialized.includes('secret chain of thought'), false)
+  assert.equal(serialized.includes('secret-arg'), false)
+  assert.equal(serialized.includes('secret-result'), false)
+  assert.equal(serialized.includes('more hidden reasoning'), false)
+})
+
+test('credential file parser reads the text deployment format', async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'dsh-oss-cred-'))
+  try {
+    const file = path.join(dir, 'aliyun')
+    await fs.promises.writeFile(file, [
+      'LTAIEXAMPLE1234567890',
+      'example-secret-value-1234567890',
+      'acs:ram::1234567890123456:role/example-role',
+      'oss-example-bucket',
+      'oss-cn-shanghai.aliyuncs.com',
+    ].join('\n'))
+    const parsed = parseCredentialFile(file)
+    assert.equal(parsed.accessKeyId, 'LTAIEXAMPLE1234567890')
+    assert.equal(parsed.accessKeySecret, 'example-secret-value-1234567890')
+    assert.equal(parsed.roleArn, 'acs:ram::1234567890123456:role/example-role')
+    assert.equal(parsed.bucket, 'oss-example-bucket')
+    assert.equal(parsed.endpoint, 'oss-cn-shanghai.aliyuncs.com')
+    const settings = resolveSettings({ credentialFile: file }, {
+      deviceId: 'abcdef123456', deviceName: 'host', pairingKey: randomBytes(32).toString('base64url'),
+    })
+    assert.equal(settings.effective.configured, true)
+    assert.equal(settings.effective.effectivePrefix, 'dsh-oss-mobile/abcdef123456/')
+    assert.equal(settings.effective.region, 'cn-shanghai')
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('approval race: phone answer wins, pushes one resolution, and deletes pending state', async () => {
+  const bridge = new Bridge({ logger: { warn() {} } }, {}, { pairingKey: randomBytes(32).toString('base64url') })
+  bridge.started = true
+  bridge.current = {
+    configured: true,
+    abort: new AbortController(),
+    timers: new Set(),
+    settings: { effective: { deviceId: 'abcdef123456', effectivePrefix: 'p/abcdef123456/' } },
+  }
+  const local = new Promise(() => {}) // local UI never answers
+  const pending = bridge.handleApproval({ agent: { session: { id: 's1' } }, toolName: 'bash', callId: 'c1', reason: 'why' }, () => local)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(bridge.pending.size, 1)
+  const entry = [...bridge.pending.values()][0]
+  entry.resolvePhone('allowed-once')
+  assert.equal(await pending, 'allowed-once')
+  assert.equal(bridge.pending.size, 0)
+  const resolutions = bridge.getResolutions(0)
+  assert.equal(resolutions.items.length, 1)
+  assert.equal(resolutions.items[0].outcome, 'allowed-once')
+  assert.equal(resolutions.items[0].sessionId, 's1')
+})
+
+test('question race: phone answer wins and returns the structured batch', async () => {
+  const bridge = new Bridge({ logger: { warn() {} } }, {}, { pairingKey: randomBytes(32).toString('base64url') })
+  bridge.started = true
+  bridge.current = {
+    configured: true,
+    abort: new AbortController(),
+    timers: new Set(),
+    settings: { effective: { deviceId: 'abcdef123456', effectivePrefix: 'p/abcdef123456/' } },
+  }
+  const request = {
+    agent: { session: { id: 's2' } },
+    questions: [{ id: 'q1', question: 'Proceed?', options: [{ label: 'Yes' }, { label: 'No' }] }],
+    wait: { callId: 'call-9' },
+  }
+  const local = new Promise(() => {})
+  const result = bridge.handleQuestion(request, () => local)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(bridge.pending.size, 1)
+  const entry = [...bridge.pending.values()][0]
+  entry.resolvePhone({ answers: [{ id: 'q1', selected: ['Yes'] }] })
+  assert.deepEqual(await result, { answers: [{ id: 'q1', selected: ['Yes'] }] })
+  const resolutions = bridge.getResolutions(0)
+  assert.equal(resolutions.items[0].kind, 'question')
+  assert.deepEqual(resolutions.items[0].answer, { answers: [{ id: 'q1', selected: ['Yes'] }] })
+})
+
+test('timeline attaches files metadata without embedding file bytes', () => {
+  const timeline = buildTimeline([
+    { seq: 1, type: 'user/message', time: 1, data: { source: { kind: 'user' }, content: [
+      { type: 'text', text: 'see file' },
+      { type: 'file', attachment: { attachmentId: 'a1', name: 'report.pdf', bytes: 42, data: 'SECRET_BYTES' } },
+    ] } },
+  ])
+  assert.deepEqual(timeline.items[0].files, [{ type: 'file', name: 'report.pdf', bytes: 42 }])
+  assert.equal(JSON.stringify(timeline).includes('SECRET_BYTES'), false)
+})

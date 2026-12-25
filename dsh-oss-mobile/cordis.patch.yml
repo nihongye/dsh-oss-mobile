@@ -1,0 +1,10 @@
+# dsh-oss-mobile — DSH Web Host bundle for the OSS phone bridge.
+# Configure OSS credentials, RoleArn, Bucket, Region and Prefix in
+# Settings → OSS 手机桥; the persisted values live in
+# $DSH_HOME/dsh-oss-mobile/state.json, not in this patch.
+- insert:
+    - id: dsh-oss-mobile
+      name: dsh-oss-mobile
+      config:
+        prefix: dsh-oss-mobile
+        pwaPort: 4173

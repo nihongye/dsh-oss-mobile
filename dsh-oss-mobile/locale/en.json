@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "OSS Mobile Bridge",
+    "description": "Bridges this DSH Web Host with a phone PWA through an AES-256-GCM encrypted Aliyun OSS channel. Settings → OSS 手机桥 configures the credential file, RoleArn, Bucket, Region and Prefix, runs per-step connection tests (credentials → STS → List → read/write/delete → CORS), and shows a pairing QR code. The phone PWA is served separately with `npx dsh-oss-mobile --port 4173`. Only the encrypted bootstrap object is public-read; state and commands use short-lived STS credentials and ETag-based incremental sync; single tool arguments/results and raw reasoning text are never uploaded to the phone."
+  }
+}

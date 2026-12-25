@@ -1,0 +1,58 @@
+# dsh-oss-mobile — DSH OSS Mobile
+
+A DSH Web Host bundle plus a phone PWA that connect a computer running DSH to a phone through an Aliyun OSS bucket. All application payloads are end-to-end encrypted with AES-256-GCM; OSS is only the transport.
+
+## What it adds
+
+- **DSH Settings → OSS 手机桥** (`设置 → OSS 手机桥`): an OSS configuration wizard (credential file, RoleArn, Bucket, Region, Endpoint, Prefix), a pairing QR code and link, live bridge status, and per-step connection tests (credentials → STS AssumeRole → List → Put/Get/Delete → CORS).
+- **Phone PWA**: pair by QR photo/paste, switch between multiple computers, browse sessions, create a new session, follow the event-ordered timeline (user messages, final Assistant replies, collapsed aggregate process cards), answer approvals and questions, switch model and permission mode, upload files with messages, use `/` Slash command candidates, and download presented artifacts. Pending approvals/questions auto-scroll into view and stay reachable from a jump button above the composer.
+- **Live status and queue**: the session list and sticky session header show what the Agent is doing right now (`思考中…`, `生成回复中…`, `准备调用工具：…`, `正在执行工具：bash`), using only the phase and tool names — never raw reasoning text or tool arguments. Messages sent while a turn is running appear in a `排队中` panel on the phone with text/files and a `立即发送` button that moves the queued item into the current turn (DSH queue `steer`). Once steered, the item moves to a separate `已加入当前轮` group marked `待下一步` until the next step starts. This applies to queued messages sent from either the computer or the phone.
+- **`dsh-oss-mobile` CLI**: serves the PWA over the LAN (`npx dsh-oss-mobile --port 4173`).
+
+## Usage
+
+1. Install this directory as a DSH bundle (Plugins → Add plugin, or `plugin_manager` `install_bundle` with the package directory).
+2. Open **Settings → OSS 手机桥**, fill in the credential file (a text file containing RAM AccessKeyId, AccessKeySecret, RoleArn, bucket and endpoint, or a JSON file with those fields), RoleArn, Bucket, Region and Prefix. Leave Endpoint empty to derive `oss-<region>.aliyuncs.com`.
+3. Press **Save and apply**, then **Test connection**. The CORS step requires a bucket CORS rule that allows the PWA origin (or `*`), `GET`/`PUT`/`DELETE`, request headers, and exposes `ETag`.
+4. On the computer, serve the phone page:
+
+   ```sh
+   npx dsh-oss-mobile --port 4173
+   # from a checkout: node pwa/bin.mjs --port 4173
+   ```
+
+   Add `--tls-cert cert.pem --tls-key key.pem` for HTTPS (needed for live camera QR scanning and installable PWA on phones; plain LAN HTTP uses photo-based QR scanning and still works because a pure-JS crypto fallback is bundled).
+5. On the phone, open `http://<LAN-IP>:4173/` (or the HTTPS URL), then scan the QR code shown in the settings page with **扫码/选择二维码图片**, or paste the pairing link / open the QR link. Multiple computers stay in the device sheet and can be switched at any time.
+
+## Protocol and security
+
+- **Pairing key**: 32 random bytes, shown only inside the pairing QR/link. It is the AES-256-GCM key for every object; losing it is equivalent to losing the pairing.
+- **Public object**: only `<prefix>/<deviceId>/bootstrap.json` is public-read. It is an AES-256-GCM envelope containing the current short-lived STS credentials, bucket/endpoint/prefix and device metadata. The bucket itself stays private.
+- **STS**: the Host calls `AssumeRole` with the RAM credentials from the credential file, caches the credentials and refreshes them before expiry (and rewrites the bootstrap object). The phone refreshes from the public bootstrap object when its credentials are near expiry or a request returns 403.
+- **State sync with ETags**: the Host writes `index.json` and per-session `sessions/<id>.json` only when their plaintext content changes; the phone sends `If-None-Match` and receives `304` when nothing changed. Session objects are fetched lazily and only when the ETag in the index changes.
+- **Commands**: the phone writes encrypted write-once objects under `commands/<time-id>.json`; the Host lists, decrypts, executes, records a bounded result entry in the index, and deletes the command. Command AAD is bound to the command id; state/artifact AADs are bound to their object identity.
+- **Approvals and questions**: the Host plugin prepends a listener to the `approval/request` and `user-questions/request` waterfalls. It publishes the pending request in the encrypted index and races the phone answer against the local DSH UI chain. Whichever answers first wins; when the phone wins, the Host pushes a short-lived resolution record that the DSH Client plugin polls to settle the local pending card so the computer-side UI disappears. Duplicate answers are rejected.
+- **Never uploaded to the phone**: single tool arguments, tool result contents, raw reasoning/thinking text. Process cards only carry step count, tool-call count, thinking segment count/character count, duration, and per-tool call counts. User messages and final Assistant text are uploaded as required.
+- **Artifacts**: files declared through the `present` tool (`deliverables/presented`) are read on the Host, AES-256-GCM encrypted, uploaded under `artifacts/<id>`, and listed in the session with a download button.
+- **Uploads**: files chosen on the phone are encrypted and uploaded under `uploads/<id>`; the Host decrypts them, stages them through DSH's `fileUploads` service, attaches them to the outgoing prompt, and deletes the intermediate object.
+
+## Layout
+
+- `index.js` — Host plugin entry, routes and event wiring.
+- `lib/` — bridge runtime, timeline projection, STS/OSS client, crypto, credentials/state, QR.
+- `client.js` — DSH Web Client plugin: settings page and local pending-UI settlement.
+- `pwa/bin.mjs` — LAN static server (`dsh-oss-mobile` bin).
+- `pwa/public/` — phone PWA (no build step).
+- `vendor/`, `pwa/public/vendor/` — Apache-2.0 `qrcode-generator`, `jsQR`, and MIT `@noble/ciphers` / `@noble/hashes` fallback implementations; licenses are kept beside them.
+
+## Limitations
+
+- Phone pairing needs the PWA server reachable on the LAN; `npx` requires the package to be published or run from a packed tarball (`npm pack` then `npx ./dsh-oss-mobile-0.1.0.tgz`), or from this checkout (`node pwa/bin.mjs`).
+- Live camera QR scanning and Service Worker installation require a secure context (HTTPS or localhost). On plain LAN HTTP, scan a QR photo or paste the link, and use “Add to Home screen”. HTTPS can be enabled with `--tls-cert/--tls-key`; a self-signed certificate must be accepted on the phone before the Service Worker can install.
+- The bucket must already allow the required CORS rule; the connection test reports missing rules but does not modify bucket configuration.
+- Only ordinary (non-subagent) sessions are listed, the newest 40 sessions are synchronized, and blank sessions are hidden until they run. The phone's “新会话” flow sends the first message in one step, so the new session appears once that message creates it.
+- Old content-addressed artifact objects whose source file changed are not garbage-collected automatically.
+- Continued/timed-out `ask_user_question` cards that outlive their request are not offered to the phone; active approval/question requests are.
+- Goal display is read-only; creating or editing goals, arbitrary queue edits/removal, and forking are not exposed on the phone. New conversations can be started from the phone; normal sends are queued, while `立即发送` steers an existing queued item into the current running turn.
+- Assistant replies render a safe Markdown subset (headings, lists, tables, fenced/inline code, emphasis, and http(s) links; non-web link targets are shown as text). Artifacts come from the `present` tool; inline image previews are not rendered.
+- Bridge settings and the pairing key live in `$DSH_HOME/dsh-oss-mobile/state.json` (mode 0600), not in the profile patch.

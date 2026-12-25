@@ -1,0 +1,18 @@
+# Local verification/output artifacts (not part of the source release)
+/review/
+/IMG*
+/VERIFICATION.local.md
+*.log
+*.tgz
+
+# Android build outputs, generated assets, and local signing key
+/android/build/
+/android/DSH-Mobile.apk
+/android/DSH-Mobile.apk.idsig
+/android/assets/www/
+/android/res/drawable/ic_launcher.png
+/android/dshmobile-debug.keystore
+
+# Dependencies / editor / OS files
+node_modules/
+.DS_Store

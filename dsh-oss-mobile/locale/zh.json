@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "OSS 手机桥",
+    "description": "通过 AES-256-GCM 加密的阿里云 OSS 通道，把本 DSH Web Host 与手机 PWA 连接起来。在 设置 → OSS 手机桥 中填写凭据文件、RoleArn、Bucket、Region、Prefix，逐项执行连接测试（存储凭据 → STS → List → 读写删 → CORS），并显示配对二维码。手机 PWA 需在电脑上另用 `npx dsh-oss-mobile --port 4173` 启动。仅加密的 bootstrap 对象为 public-read；状态与命令使用短期 STS 凭证并按 ETag 增量同步；单次工具参数/结果与思考原文不会上传到手机。"
+  }
+}

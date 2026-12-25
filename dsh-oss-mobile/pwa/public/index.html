@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="color-scheme" content="light dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>DSH Mobile</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="app" class="app">
+    <div id="topbar-root"></div>
+    <div id="banner-root"></div>
+    <div id="content-root"><div class="loading">正在加载…</div></div>
+    <div id="sheet-root"></div>
+  </div>
+  <div id="composer-root"></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <noscript>需要启用 JavaScript 才能使用 DSH Mobile。</noscript>
+  <script src="./vendor/jsQR.js"></script>
+  <script src="./app.js" type="module"></script>
+</body>
+</html>

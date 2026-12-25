@@ -1,0 +1,2246 @@
+/* DSH Mobile PWA — encrypted Aliyun OSS bridge client. */
+import { gcm } from './vendor/noble/ciphers/aes.js'
+import { hmac as nobleHmac } from './vendor/noble/hashes/hmac.js'
+import { sha1 as nobleSha1 } from './vendor/noble/hashes/legacy.js'
+const API_STORAGE_PAIRINGS = 'dshoss.pairings.v1'
+const API_STORAGE_ACTIVE = 'dshoss.active.v1'
+const SUBRESOURCES = new Set([
+  'acl', 'cors', 'policy', 'uploads', 'location', 'versioning', 'lifecycle', 'website',
+  'referer', 'logging', 'tagging', 'encryption', 'requestPayment', 'symlink', 'restore',
+  'append', 'position', 'callback', 'callback-var', 'objectMeta', 'sequential', 'live', 'comp',
+  'response-content-type', 'response-content-language', 'response-expires', 'response-cache-control',
+  'response-content-disposition', 'response-content-encoding', 'delete',
+])
+
+const enc = new TextEncoder()
+const dec = new TextDecoder()
+
+const state = {
+  pairings: [],
+  activeId: null,
+  meta: null,
+  creds: null,
+  credsExpiresAt: 0,
+  aesKey: null,
+  index: null,
+  indexEtag: null,
+  sessions: new Map(),
+  view: 'list',
+  activeSessionId: null,
+  composerText: '',
+  composerFiles: [],
+  expanded: new Set(),
+  questionDrafts: new Map(),
+  answerBusy: new Set(),
+  showDeviceSheet: false,
+  pairInput: '',
+  error: null,
+  connected: null,
+  initializing: true,
+  sending: false,
+  pendingCommands: new Map(),
+  seenResults: new Set(),
+  forceScrollBottom: false,
+  forceScrollToPending: false,
+  lastPendingKey: '',
+  pendingNewSessionId: null,
+  forceFocusComposer: false,
+  queueBusy: new Set(),
+  renderDeferred: false,
+  contentKey: null,
+}
+
+/* ------------------------------------------------------------------ */
+/* DOM helpers                                                         */
+/* ------------------------------------------------------------------ */
+
+function appendChildren(node, children) {
+  for (const child of children) {
+    if (child === null || child === undefined || child === false) continue
+    if (Array.isArray(child)) { appendChildren(node, child); continue }
+    if (child instanceof Node) { node.appendChild(child); continue }
+    node.appendChild(document.createTextNode(String(child)))
+  }
+}
+
+function h(tag, props, ...children) {
+  const node = document.createElement(tag)
+  if (props) {
+    for (const [key, value] of Object.entries(props)) {
+      if (value === undefined || value === null || value === false) continue
+      if (key === 'class') node.className = value
+      else if (key === 'style' && typeof value === 'object') Object.assign(node.style, value)
+      else if (key === 'dataset' && typeof value === 'object') Object.assign(node.dataset, value)
+      else if (key.startsWith('on') && typeof value === 'function') node.addEventListener(key.slice(2).toLowerCase(), value)
+      else if (key === 'value' || key === 'checked' || key === 'selected') continue
+      else if (value === true) node.setAttribute(key, '')
+      else node.setAttribute(key, String(value))
+    }
+  }
+  appendChildren(node, children)
+  if (props) {
+    if (Object.prototype.hasOwnProperty.call(props, 'value') && props.value !== undefined) {
+      node.value = props.value === null ? '' : String(props.value)
+    }
+    if (Object.prototype.hasOwnProperty.call(props, 'checked') && props.checked !== undefined) {
+      node.checked = Boolean(props.checked)
+    }
+    if (Object.prototype.hasOwnProperty.call(props, 'selected') && props.selected !== undefined) {
+      node.selected = Boolean(props.selected)
+    }
+  }
+  return node
+}
+
+/* ------------------------------------------------------------------ */
+/* Formatting                                                          */
+/* ------------------------------------------------------------------ */
+
+function fmtBytes(bytes) {
+  const value = Number(bytes) || 0
+  if (value < 1024) return `${value} B`
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KiB`
+  if (value < 1024 * 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MiB`
+  return `${(value / 1024 / 1024 / 1024).toFixed(2)} GiB`
+}
+
+function fmtTokens(value) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return ''
+  if (number >= 1000000) return `${(number / 1000000).toFixed(1)}M`
+  if (number >= 1000) return `${(number / 1000).toFixed(1)}k`
+  return String(Math.round(number))
+}
+
+function fmtTime(value) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value)
+  return date.toLocaleString()
+}
+
+function relTime(value) {
+  if (!value) return ''
+  const diff = Date.now() - Number(value)
+  if (diff < 0) return fmtTime(value)
+  if (diff < 60 * 1000) return '刚刚'
+  if (diff < 60 * 60 * 1000) return `${Math.floor(diff / 60000)} 分钟前`
+  if (diff < 24 * 60 * 60 * 1000) return `${Math.floor(diff / 3600000)} 小时前`
+  if (diff < 7 * 24 * 60 * 60 * 1000) return `${Math.floor(diff / 86400000)} 天前`
+  return new Date(Number(value)).toLocaleDateString()
+}
+
+function fmtDuration(ms) {
+  const value = Math.max(0, Number(ms) || 0)
+  if (value < 1000) return `${Math.round(value)} ms`
+  if (value < 60000) return `${(value / 1000).toFixed(1)} s`
+  if (value < 3600000) return `${Math.floor(value / 60000)} 分 ${Math.round((value % 60000) / 1000)} 秒`
+  return `${Math.floor(value / 3600000)} 小时 ${Math.round((value % 3600000) / 60000)} 分`
+}
+
+function goalPhaseLabel(phase) {
+  const map = {
+    active: '进行中', blocked: '受阻', paused: '已暂停', completed: '已完成', complete: '已完成',
+    cleared: '已清除', archived: '已归档',
+  }
+  return map[String(phase || '')] || String(phase || '进行中')
+}
+
+function liveLabel(live) {
+  if (!live || typeof live !== 'object') return '运行中'
+  if (live.phase === 'thinking') return '思考中…'
+  if (live.phase === 'writing') return '生成回复中…'
+  if (live.phase === 'preparing-tool') return live.toolName ? `准备调用工具：${live.toolName}` : '准备调用工具…'
+  if (live.phase === 'tool') {
+    const names = Array.isArray(live.tools) ? live.tools.map(tool => (typeof tool === 'string' ? tool : tool?.name)).filter(Boolean) : []
+    return names.length > 0 ? `正在执行工具：${names.join('、')}` : '正在执行工具…'
+  }
+  return '处理中…'
+}
+
+function runningLabel(session) {
+  return session?.live ? liveLabel(session.live) : '运行中'
+}
+
+function contextText(context) {
+  if (!context || typeof context !== 'object') return ''
+  const pressure = context.pressureTokens ?? context.projectedTokens
+  if (pressure === undefined) return ''
+  if (context.contextWindow) {
+    const pct = Math.round((pressure / context.contextWindow) * 100)
+    return `上下文 ${pct}% · ${fmtTokens(pressure)} / ${fmtTokens(context.contextWindow)}`
+  }
+  return `上下文 ${fmtTokens(pressure)} tokens`
+}
+
+/* ------------------------------------------------------------------ */
+/* Toasts                                                              */
+/* ------------------------------------------------------------------ */
+
+function toast(message, kind) {
+  const container = document.getElementById('toasts')
+  if (!container) return
+  const node = h('div', { class: `toast ${kind || ''}` }, String(message))
+  container.appendChild(node)
+  setTimeout(() => { node.remove() }, 3600)
+}
+
+/* ------------------------------------------------------------------ */
+/* Crypto (WebCrypto, interoperable with the Node Host envelopes)      */
+/* ------------------------------------------------------------------ */
+
+function b64encode(bytes) {
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+  let binary = ''
+  const chunk = 0x8000
+  for (let offset = 0; offset < view.length; offset += chunk) {
+    binary += String.fromCharCode.apply(null, view.subarray(offset, offset + chunk))
+  }
+  return btoa(binary)
+}
+
+function b64decode(text) {
+  const binary = atob(String(text))
+  const out = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) out[index] = binary.charCodeAt(index)
+  return out
+}
+
+function b64urlEncode(bytes) {
+  return b64encode(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+}
+
+function b64urlDecode(text) {
+  let normalized = String(text).replace(/-/g, '+').replace(/_/g, '/')
+  while (normalized.length % 4 !== 0) normalized += '='
+  return b64decode(normalized)
+}
+
+function randomId(bytes = 12) {
+  const buffer = new Uint8Array(bytes)
+  crypto.getRandomValues(buffer)
+  return b64urlEncode(buffer)
+}
+
+async function importAesKey(keyBase64url) {
+  const raw = b64urlDecode(keyBase64url)
+  if (raw.length !== 32) throw new Error('配对密钥长度无效')
+  if (globalThis.crypto && crypto.subtle) {
+    try {
+      const web = await crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
+      return { raw, web }
+    } catch { /* fall back to the pure-JS implementation */ }
+  }
+  // Plain LAN HTTP is not a secure context, so crypto.subtle is absent there.
+  // The packaged pure-JS AES-GCM/HMAC-SHA1 implementation keeps the channel working.
+  return { raw, web: null }
+}
+
+async function encryptJson(key, aad, value) {
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const plain = enc.encode(JSON.stringify(value))
+  let cipher
+  if (key.web) {
+    cipher = new Uint8Array(await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: enc.encode(aad) },
+      key.web,
+      plain,
+    ))
+  } else {
+    cipher = gcm(key.raw, iv, enc.encode(aad)).encrypt(plain)
+  }
+  return JSON.stringify({ v: 1, alg: 'AES-256-GCM', aad, iv: b64encode(iv), data: b64encode(cipher) })
+}
+
+async function decryptJson(key, aad, text) {
+  let envelope
+  try { envelope = JSON.parse(typeof text === 'string' ? text : dec.decode(text)) } catch { throw new Error('加密数据格式无效') }
+  if (!envelope || envelope.v !== 1 || envelope.alg !== 'AES-256-GCM') throw new Error('不支持的加密格式')
+  if (envelope.aad !== undefined && envelope.aad !== aad) throw new Error('加密数据用途不匹配')
+  const iv = b64decode(envelope.iv)
+  const data = b64decode(envelope.data)
+  try {
+    let plain
+    if (key.web) {
+      plain = new Uint8Array(await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv, additionalData: enc.encode(aad) },
+        key.web,
+        data,
+      ))
+    } else {
+      plain = gcm(key.raw, iv, enc.encode(aad)).decrypt(data)
+    }
+    return JSON.parse(dec.decode(plain))
+  } catch {
+    throw new Error('解密失败：配对密钥不匹配或数据已损坏')
+  }
+}
+
+async function encryptBinary(key, aad, bytes) {
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  let cipher
+  if (key.web) {
+    cipher = new Uint8Array(await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: enc.encode(aad) },
+      key.web,
+      bytes,
+    ))
+  } else {
+    cipher = gcm(key.raw, iv, enc.encode(aad)).encrypt(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes))
+  }
+  const out = new Uint8Array(12 + cipher.byteLength)
+  out.set(iv, 0)
+  out.set(new Uint8Array(cipher), 12)
+  return out
+}
+
+async function decryptBinary(key, aad, packet) {
+  const bytes = packet instanceof Uint8Array ? packet : new Uint8Array(packet)
+  if (bytes.length < 28) throw new Error('加密文件格式无效')
+  const iv = bytes.subarray(0, 12)
+  const data = bytes.subarray(12)
+  try {
+    if (key.web) {
+      const plain = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv, additionalData: enc.encode(aad) },
+        key.web,
+        data,
+      )
+      return new Uint8Array(plain)
+    }
+    return gcm(key.raw, iv, enc.encode(aad)).decrypt(data)
+  } catch {
+    throw new Error('文件解密失败：配对密钥不匹配或数据已损坏')
+  }
+}
+
+async function hmacSha1Base64(secret, text) {
+  if (globalThis.crypto && crypto.subtle) {
+    try {
+      const key = await crypto.subtle.importKey(
+        'raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-1' }, false, ['sign'],
+      )
+      const signature = await crypto.subtle.sign('HMAC', key, enc.encode(text))
+      return b64encode(signature)
+    } catch { /* fall through */ }
+  }
+  return b64encode(nobleHmac(nobleSha1, enc.encode(secret), enc.encode(text)))
+}
+
+/* ------------------------------------------------------------------ */
+/* Browser OSS client                                                  */
+/* ------------------------------------------------------------------ */
+
+function encodeKey(key) {
+  return String(key).split('/').map(segment => encodeURIComponent(segment)).join('/')
+}
+
+function percentEncode(value) {
+  return encodeURIComponent(value)
+    .replace(/[!'()*]/g, ch => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`)
+    .replace(/%7E/g, '~')
+}
+
+function cleanEtag(value) {
+  if (!value) return null
+  return String(value).trim().replace(/^W\//, '').replace(/^"|"$/g, '')
+}
+
+async function ossRequest(method, key, options = {}) {
+  const { query = [], headers = {}, body, ifNoneMatch, ifMatch } = options
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const pairing = currentPairing()
+    if (!pairing) throw new Error('尚未配对设备')
+    if (!state.creds || (state.credsExpiresAt && state.credsExpiresAt - Date.now() < 120000)) {
+      await refreshBootstrap(false)
+    }
+    if (!state.meta || !state.creds) throw new Error('尚未获取 OSS 访问凭证')
+    const meta = state.meta
+    const date = new Date().toUTCString()
+    const requestHeaders = {
+      ...headers,
+      'x-oss-date': date,
+      'x-oss-security-token': state.creds.securityToken,
+    }
+    if (ifNoneMatch) requestHeaders['If-None-Match'] = `"${cleanEtag(ifNoneMatch)}"`
+    if (ifMatch) requestHeaders['If-Match'] = `"${cleanEtag(ifMatch)}"`
+    const ossHeaders = Object.keys(requestHeaders)
+      .filter(name => name.toLowerCase().startsWith('x-oss-'))
+      .sort()
+      .map(name => `${name.toLowerCase()}:${String(requestHeaders[name]).trim()}\n`)
+      .join('')
+    const sub = query
+      .filter(([name]) => SUBRESOURCES.has(name))
+      .map(([name, value]) => (value === null || value === undefined ? name : `${name}=${value}`))
+      .sort()
+      .join('&')
+    const resource = `/${meta.bucket}/${key}${sub ? `?${sub}` : ''}`
+    const contentMd5 = requestHeaders['Content-MD5'] || ''
+    const contentType = requestHeaders['Content-Type'] || ''
+    const stringToSign = [method.toUpperCase(), contentMd5, contentType, date, ossHeaders + resource].join('\n')
+    const signature = await hmacSha1Base64(state.creds.accessKeySecret, stringToSign)
+    requestHeaders.Authorization = `OSS ${state.creds.accessKeyId}:${signature}`
+    const qs = query
+      .filter(([, value]) => value !== undefined)
+      .map(([name, value]) => (value === null ? percentEncode(name) : `${percentEncode(name)}=${percentEncode(String(value))}`))
+      .join('&')
+    const url = `https://${meta.bucket}.${meta.endpoint}/${encodeKey(key)}${qs ? `?${qs}` : ''}`
+    let response
+    try {
+      response = await fetch(url, { method, headers: requestHeaders, body, cache: 'no-store' })
+    } catch (error) {
+      throw new Error(`OSS 请求失败：${error.message}`)
+    }
+    if (response.status === 403 && attempt === 0) {
+      // STS may have rotated or expired between polls; reload the bootstrap object once.
+      await refreshBootstrap(true)
+      continue
+    }
+    return response
+  }
+  throw new Error('OSS 请求失败')
+}
+
+async function ossErrorText(response) {
+  try {
+    const text = await response.text()
+    return text.replace(/\s+/g, ' ').slice(0, 240)
+  } catch {
+    return `HTTP ${response.status}`
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Pairing storage                                                     */
+/* ------------------------------------------------------------------ */
+
+function loadPairings() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(API_STORAGE_PAIRINGS) || '[]')
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter(item => item && typeof item === 'object'
+      && typeof item.id === 'string' && typeof item.url === 'string' && typeof item.key === 'string')
+  } catch { return [] }
+}
+
+function savePairings() {
+  try { localStorage.setItem(API_STORAGE_PAIRINGS, JSON.stringify(state.pairings)) } catch { /* ignore quota */ }
+}
+
+function saveActive() {
+  try {
+    if (state.activeId) localStorage.setItem(API_STORAGE_ACTIVE, state.activeId)
+    else localStorage.removeItem(API_STORAGE_ACTIVE)
+  } catch { /* ignore */ }
+}
+
+function currentPairing() {
+  return state.pairings.find(item => item.id === state.activeId) || null
+}
+
+function parsePairingText(text) {
+  let value = String(text || '').trim()
+  if (!value) throw new Error('配对内容为空')
+  if (/^https?:\/\//i.test(value)) {
+    let url
+    try { url = new URL(value) } catch { throw new Error('配对链接无效') }
+    const hash = url.hash || ''
+    const search = url.search || ''
+    const match = /[#&?]pair=([^&]+)/.exec(hash) || /[#&?]pair=([^&]+)/.exec(search)
+    if (match) value = decodeURIComponent(match[1])
+    else if (hash.length > 1) value = decodeURIComponent(hash.slice(1))
+  }
+  if (value.startsWith('dshoss1:')) value = value.slice(8)
+  value = value.trim()
+  let payload
+  if (value.startsWith('{')) {
+    try { payload = JSON.parse(value) } catch { throw new Error('配对信息 JSON 无效') }
+  } else {
+    let bytes
+    try { bytes = b64urlDecode(value) } catch { throw new Error('配对信息无法解码') }
+    try { payload = JSON.parse(dec.decode(bytes)) } catch { throw new Error('配对信息格式无效') }
+  }
+  if (!payload || typeof payload !== 'object') throw new Error('配对信息格式无效')
+  if (payload.type && payload.type !== 'dsh-oss-mobile') throw new Error('不是 DSH OSS Mobile 配对信息')
+  const bootstrapUrl = payload.url
+  if (typeof bootstrapUrl !== 'string' || !/^https:\/\//i.test(bootstrapUrl)) throw new Error('配对信息缺少 bootstrap 地址')
+  if (typeof payload.key !== 'string' || b64urlDecode(payload.key).length !== 32) throw new Error('配对密钥无效')
+  const deviceId = typeof payload.deviceId === 'string' && payload.deviceId ? payload.deviceId : ''
+  if (!deviceId) throw new Error('配对信息缺少设备 ID')
+  return {
+    id: deviceId,
+    name: typeof payload.name === 'string' && payload.name ? payload.name : deviceId,
+    url: bootstrapUrl,
+    key: payload.key,
+    pwa: typeof payload.pwa === 'string' ? payload.pwa : '',
+    bucket: typeof payload.bucket === 'string' ? payload.bucket : '',
+    endpoint: typeof payload.endpoint === 'string' ? payload.endpoint : '',
+    prefix: typeof payload.prefix === 'string' ? payload.prefix : '',
+    addedAt: Date.now(),
+  }
+}
+
+async function readBootstrap(pairing) {
+  const response = await fetch(pairing.url, { cache: 'no-store' })
+  if (!response.ok) throw new Error(`读取配对引导对象失败：HTTP ${response.status}`)
+  const text = await response.text()
+  const key = await importAesKey(pairing.key)
+  const boot = await decryptJson(key, 'bootstrap', text)
+  if (!boot || boot.v !== 1 || !boot.sts || typeof boot.sts !== 'object') throw new Error('配对引导对象格式不支持')
+  if (boot.deviceId && boot.deviceId !== pairing.id) throw new Error('配对信息与引导对象设备不匹配')
+  const expiration = Date.parse(boot.sts.expiration)
+  if (!boot.sts.accessKeyId || !boot.sts.accessKeySecret || !boot.sts.securityToken) {
+    throw new Error('配对引导对象缺少 STS 凭证')
+  }
+  return {
+    boot,
+    creds: {
+      accessKeyId: boot.sts.accessKeyId,
+      accessKeySecret: boot.sts.accessKeySecret,
+      securityToken: boot.sts.securityToken,
+      expiration: boot.sts.expiration,
+    },
+    expiresAt: Number.isFinite(expiration) ? expiration : 0,
+    meta: {
+      bucket: boot.bucket,
+      endpoint: boot.endpoint,
+      prefix: boot.prefix,
+      region: boot.region,
+      deviceId: boot.deviceId || pairing.id,
+      deviceName: boot.deviceName || pairing.name,
+    },
+  }
+}
+
+let bootstrapInFlight = null
+
+async function refreshBootstrap(force) {
+  const pairing = currentPairing()
+  if (!pairing) throw new Error('尚未配对设备')
+  if (!force && state.creds && state.credsExpiresAt - Date.now() > 120000) return
+  if (bootstrapInFlight) return bootstrapInFlight
+  bootstrapInFlight = (async () => {
+    const result = await readBootstrap(pairing)
+    if (state.activeId !== pairing.id) return
+    state.creds = result.creds
+    state.credsExpiresAt = result.expiresAt
+    state.meta = result.meta
+    // Keep display metadata in sync with the Host's bootstrap object.
+    const updated = {
+      ...pairing,
+      name: result.meta.deviceName || pairing.name,
+      bucket: result.meta.bucket,
+      endpoint: result.meta.endpoint,
+      prefix: result.meta.prefix,
+    }
+    const index = state.pairings.findIndex(item => item.id === pairing.id)
+    if (index >= 0) {
+      state.pairings[index] = updated
+      savePairings()
+    }
+  })().finally(() => { bootstrapInFlight = null })
+  return bootstrapInFlight
+}
+
+async function getAesKey() {
+  const pairing = currentPairing()
+  if (!pairing) throw new Error('尚未配对设备')
+  if (!state.aesKey) state.aesKey = await importAesKey(pairing.key)
+  return state.aesKey
+}
+
+function resetRuntime() {
+  state.creds = null
+  state.credsExpiresAt = 0
+  state.aesKey = null
+  state.meta = null
+  state.index = null
+  state.indexEtag = null
+  state.sessions = new Map()
+  state.view = 'list'
+  state.activeSessionId = null
+  state.composerText = ''
+  state.composerFiles = []
+  state.expanded = new Set()
+  state.questionDrafts = new Map()
+  state.answerBusy = new Set()
+  state.error = null
+  state.connected = null
+  state.pendingCommands = new Map()
+  state.seenResults = new Set()
+  state.lastPendingKey = ''
+  state.forceScrollToPending = false
+  state.pendingNewSessionId = null
+  state.forceFocusComposer = false
+  state.queueBusy = new Set()
+  state.renderDeferred = false
+  state.contentKey = null
+  state.initializing = true
+}
+
+async function adoptPairing(pairing) {
+  const result = await readBootstrap(pairing)
+  const merged = {
+    ...pairing,
+    name: result.meta.deviceName || pairing.name,
+    bucket: result.meta.bucket,
+    endpoint: result.meta.endpoint,
+    prefix: result.meta.prefix,
+  }
+  const others = state.pairings.filter(item => item.id !== merged.id)
+  state.pairings = [...others, merged]
+  state.activeId = merged.id
+  savePairings()
+  saveActive()
+  resetRuntime()
+  state.creds = result.creds
+  state.credsExpiresAt = result.expiresAt
+  state.meta = result.meta
+  state.showDeviceSheet = false
+  state.pairInput = ''
+  try { history.replaceState(null, '', location.pathname + location.search) } catch { /* ignore */ }
+  render()
+  await poll()
+}
+
+async function switchPairing(id) {
+  if (id === state.activeId) return
+  state.activeId = id
+  saveActive()
+  resetRuntime()
+  state.showDeviceSheet = false
+  render()
+  await poll()
+}
+
+async function removePairing(id) {
+  const pairing = state.pairings.find(item => item.id === id)
+  if (!pairing) return
+  if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(`移除设备「${pairing.name}」？`)) return
+  state.pairings = state.pairings.filter(item => item.id !== id)
+  if (state.activeId === id) {
+    state.activeId = state.pairings[0]?.id || null
+    saveActive()
+    resetRuntime()
+  }
+  savePairings()
+  render()
+  if (state.activeId) await poll()
+}
+
+async function adoptFromLocationHash() {
+  if (!location.hash || !location.hash.startsWith('#pair=')) return false
+  try {
+    const token = decodeURIComponent(location.hash.slice('#pair='.length))
+    const pairing = parsePairingText(token)
+    await adoptPairing(pairing)
+    toast('配对成功', 'ok')
+    return true
+  } catch (error) {
+    toast(error.message || String(error), 'bad')
+    return false
+  }
+}
+
+async function pairFromInput() {
+  try {
+    const pairing = parsePairingText(state.pairInput)
+    await adoptPairing(pairing)
+    toast('配对成功', 'ok')
+  } catch (error) {
+    toast(error.message || String(error), 'bad')
+  }
+}
+
+async function decodeQrFile(file) {
+  if (!file) throw new Error('未选择图片')
+  const url = URL.createObjectURL(file)
+  let source = null
+  try {
+    if (typeof createImageBitmap === 'function') {
+      try { source = await createImageBitmap(file) } catch { source = null }
+    }
+    if (!source) {
+      source = await new Promise((resolve, reject) => {
+        const image = new Image()
+        image.onload = () => resolve(image)
+        image.onerror = () => reject(new Error('无法读取二维码图片'))
+        image.src = url
+      })
+    }
+    const maxSide = 1400
+    const scale = Math.min(1, maxSide / Math.max(source.width, source.height))
+    const width = Math.max(1, Math.round(source.width * scale))
+    const height = Math.max(1, Math.round(source.height * scale))
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const context = canvas.getContext('2d', { willReadFrequently: true })
+    context.drawImage(source, 0, 0, width, height)
+    const pixels = context.getImageData(0, 0, width, height)
+    if (typeof window.jsQR !== 'function') throw new Error('二维码解码组件未加载')
+    const code = window.jsQR(pixels.data, width, height, { inversionAttempts: 'attemptBoth' })
+    if (!code || !code.data) throw new Error('未识别到二维码，请靠近并保持清晰')
+    return code.data
+  } finally {
+    URL.revokeObjectURL(url)
+    if (source && typeof source.close === 'function') { try { source.close() } catch { /* ignore */ } }
+  }
+}
+
+async function pairFromQrFile(file) {
+  try {
+    const text = await decodeQrFile(file)
+    const pairing = parsePairingText(text)
+    await adoptPairing(pairing)
+    toast('扫码配对成功', 'ok')
+  } catch (error) {
+    toast(error.message || String(error), 'bad')
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* State sync                                                          */
+/* ------------------------------------------------------------------ */
+
+let polling = false
+
+async function fetchIndex() {
+  const meta = state.meta
+  const pairing = currentPairing()
+  if (!meta || !pairing) return false
+  const key = await getAesKey()
+  const response = await ossRequest('GET', `${meta.prefix}index.json`, {
+    headers: { accept: 'application/json' },
+    ...(state.indexEtag ? { ifNoneMatch: state.indexEtag } : {}),
+  })
+  if (response.status === 304) return false
+  if (response.status === 404) throw new Error('电脑端尚未发布状态，请在 DSH 设置中完成 OSS 手机桥配置并保存')
+  if (!response.ok) throw new Error(`读取状态失败：HTTP ${response.status} ${await ossErrorText(response)}`)
+  const text = await response.text()
+  const data = await decryptJson(key, 'index', text)
+  if (!data || data.v !== 1 || !Array.isArray(data.sessions)) throw new Error('状态数据格式不支持')
+  state.index = data
+  const etag = cleanEtag(response.headers.get('etag'))
+  if (etag) state.indexEtag = etag
+  return true
+}
+
+async function fetchSessionFile(sessionId, expectedEtag) {
+  const meta = state.meta
+  if (!meta) return false
+  if (!expectedEtag) return false
+  const cached = state.sessions.get(sessionId)
+  if (cached && cached.etag === expectedEtag) return false
+  const key = await getAesKey()
+  const response = await ossRequest('GET', `${meta.prefix}sessions/${encodeURIComponent(sessionId)}.json`, {
+    headers: { accept: 'application/json' },
+    ...(cached?.etag ? { ifNoneMatch: cached.etag } : {}),
+  })
+  if (response.status === 304) {
+    state.sessions.set(sessionId, { ...(cached || {}), etag: expectedEtag })
+    return false
+  }
+  if (!response.ok) throw new Error(`读取会话失败：HTTP ${response.status} ${await ossErrorText(response)}`)
+  const text = await response.text()
+  const data = await decryptJson(key, `session:${sessionId}`, text)
+  if (!data || data.v !== 1 || !Array.isArray(data.items)) throw new Error('会话数据格式不支持')
+  const etag = cleanEtag(response.headers.get('etag')) || expectedEtag
+  state.sessions.set(sessionId, { etag, data })
+  return true
+}
+
+function handleCommandResults() {
+  const results = state.index?.commandResults || []
+  for (const result of results) {
+    if (!result || typeof result.id !== 'string') continue
+    if (state.seenResults.has(result.id)) continue
+    if (state.pendingCommands.has(result.id)) {
+      const pendingInfo = state.pendingCommands.get(result.id)
+      state.seenResults.add(result.id)
+      state.pendingCommands.delete(result.id)
+      if (pendingInfo?.type === 'steerQueued' && pendingInfo.itemId) {
+        state.queueBusy.delete(pendingInfo.itemId)
+      }
+      if (result.ok && pendingInfo?.type === 'send' && !pendingInfo.sessionId && result.sessionId) {
+        state.pendingNewSessionId = result.sessionId
+        schedulePoll(150)
+      }
+      toast(result.ok ? (result.text || '已完成') : `失败：${result.text || result.error || '未知错误'}`, result.ok ? 'ok' : 'bad')
+    } else {
+      // Results from another phone or from before this page load; remember them so they never toast later.
+      state.seenResults.add(result.id)
+    }
+  }
+  for (const [id, pending] of state.pendingCommands) {
+    if (Date.now() - pending.at > 5 * 60 * 1000) state.pendingCommands.delete(id)
+  }
+  if (state.seenResults.size > 300) {
+    state.seenResults = new Set([...state.seenResults].slice(-150))
+  }
+}
+
+function reconcileState() {
+  if (!state.index) return
+  const sessions = state.index.sessions
+  const pendingIds = new Set()
+  for (const session of sessions) {
+    for (const pending of session.pending || []) pendingIds.add(pending.id)
+  }
+  for (const id of [...state.answerBusy]) {
+    if (!pendingIds.has(id)) state.answerBusy.delete(id)
+  }
+  const queueIds = new Set()
+  for (const session of sessions) {
+    for (const item of session.queue || []) queueIds.add(item.id)
+  }
+  for (const id of [...state.queueBusy]) {
+    if (!queueIds.has(id)) state.queueBusy.delete(id)
+  }
+  const keepPrefixes = [...pendingIds].map(id => `${id}:`)
+  for (const key of [...state.questionDrafts.keys()]) {
+    if (!keepPrefixes.some(prefix => key.startsWith(prefix))) state.questionDrafts.delete(key)
+  }
+  if (state.activeSessionId && !sessions.some(session => session.id === state.activeSessionId)) {
+    state.activeSessionId = null
+    state.view = 'list'
+  }
+  for (const id of [...state.sessions.keys()]) {
+    if (!sessions.some(session => session.id === id)) state.sessions.delete(id)
+  }
+}
+
+async function poll() {
+  if (polling) return
+  const pairing = currentPairing()
+  if (!pairing) return
+  polling = true
+  let changed = false
+  let sessionChanged = false
+  try {
+    await refreshBootstrap(false)
+    if (await fetchIndex()) changed = true
+    reconcileState()
+    if (changed) handleCommandResults()
+    if (state.pendingNewSessionId && state.index.sessions.some(session => session.id === state.pendingNewSessionId)) {
+      state.activeSessionId = state.pendingNewSessionId
+      state.pendingNewSessionId = null
+      state.view = 'session'
+      state.forceScrollBottom = true
+      state.composerText = ''
+      state.composerFiles = []
+      changed = true
+    }
+    if (state.view === 'session' && state.activeSessionId && state.index) {
+      const meta = state.index.sessions.find(session => session.id === state.activeSessionId)
+      if (meta?.sessionEtag) {
+        sessionChanged = await fetchSessionFile(state.activeSessionId, meta.sessionEtag)
+      }
+    }
+    if (state.connected !== true) { state.connected = true; changed = true }
+    if (state.error !== null) { state.error = null; changed = true }
+    if (state.initializing) { state.initializing = false; changed = true }
+    if (changed || sessionChanged) render(false)
+  } catch (error) {
+    state.connected = false
+    const message = error?.message || String(error)
+    if (state.error !== message) {
+      state.error = message
+      changed = true
+    }
+    if (state.initializing) { state.initializing = false; changed = true }
+    if (changed) render(false)
+  } finally {
+    polling = false
+  }
+}
+
+async function refreshNow() {
+  state.error = null
+  render()
+  await poll()
+}
+
+let pollTimer = null
+function schedulePoll(delay = 300) {
+  if (pollTimer) clearTimeout(pollTimer)
+  pollTimer = setTimeout(() => { pollTimer = null; void poll() }, delay)
+}
+
+/* ------------------------------------------------------------------ */
+/* Commands and uploads                                                */
+/* ------------------------------------------------------------------ */
+
+function newCommandId() {
+  return `${Date.now().toString(36).padStart(9, '0')}-${randomId(6)}`
+}
+
+async function sendCommand(type, payload) {
+  const pairing = currentPairing()
+  if (!pairing || !state.meta) throw new Error('尚未连接设备')
+  const id = newCommandId()
+  const command = { v: 1, id, type, ...payload, createdAt: Date.now() }
+  const key = await getAesKey()
+  const text = await encryptJson(key, `command:${id}`, command)
+  const response = await ossRequest('PUT', `${state.meta.prefix}commands/${id}.json`, {
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: text,
+  })
+  if (!response.ok) throw new Error(`命令发送失败：HTTP ${response.status} ${await ossErrorText(response)}`)
+  state.pendingCommands.set(id, {
+    type, sessionId: payload.sessionId, itemId: payload.itemId, at: Date.now(),
+  })
+  schedulePoll(350)
+  // Follow up once after the Host's command poll interval so queue/result
+  // changes become visible promptly without waiting for the next 2s tick.
+  setTimeout(() => { void poll() }, 1200)
+  return id
+}
+
+async function uploadPendingFiles() {
+  const meta = state.meta
+  const key = await getAesKey()
+  const uploads = []
+  for (const file of state.composerFiles) {
+    const uploadId = randomId(12)
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    const payload = await encryptBinary(key, `upload:${uploadId}`, bytes)
+    const response = await ossRequest('PUT', `${meta.prefix}uploads/${uploadId}`, {
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: payload,
+    })
+    if (!response.ok) throw new Error(`上传 ${file.name || '文件'} 失败：HTTP ${response.status} ${await ossErrorText(response)}`)
+    uploads.push({
+      id: uploadId,
+      name: file.name || 'file',
+      size: file.size,
+      mime: file.type || 'application/octet-stream',
+    })
+  }
+  return uploads
+}
+
+async function sendMessage() {
+  if (state.sending) return
+  const pairing = currentPairing()
+  if (!pairing || !state.meta) return
+  const creating = state.view === 'new' || !state.activeSessionId
+  if (!creating && !state.activeSessionId) return
+  const text = state.composerText
+  const files = [...state.composerFiles]
+  if (!text.trim() && files.length === 0) return
+  const currentMeta = state.index?.sessions.find(session => session.id === state.activeSessionId)
+  const willQueue = !creating && currentMeta?.running === true
+  state.sending = true
+  render()
+  try {
+    const uploads = await uploadPendingFiles()
+    const requestId = randomId(12)
+    let timeZone = ''
+    try { timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || '' } catch { /* ignore */ }
+    await sendCommand('send', {
+      ...(creating ? {} : { sessionId: state.activeSessionId }),
+      text,
+      uploads,
+      requestId,
+      mode: 'queue',
+      ...(timeZone ? { timeZone } : {}),
+    })
+    state.composerText = ''
+    state.composerFiles = []
+    state.forceScrollBottom = true
+    toast(willQueue ? '已发送，已加入排队' : '已发送', 'ok')
+  } catch (error) {
+    toast(`发送失败：${error.message || error}`, 'bad')
+  } finally {
+    state.sending = false
+    render()
+  }
+}
+
+async function steerQueued(sessionId, itemId) {
+  if (state.queueBusy.has(itemId)) return
+  state.queueBusy.add(itemId)
+  render()
+  try {
+    await sendCommand('steerQueued', { sessionId, itemId })
+  } catch (error) {
+    state.queueBusy.delete(itemId)
+    toast(`立即发送失败：${error.message || error}`, 'bad')
+    render()
+  }
+}
+
+async function stopSession(sessionId) {
+  try {
+    await sendCommand('cancel', { sessionId })
+    toast('已请求停止当前回合', 'ok')
+  } catch (error) {
+    toast(`停止失败：${error.message || error}`, 'bad')
+  }
+}
+
+async function chooseModel(provider, model, reasoningEffort) {
+  if (!state.activeSessionId) return
+  try {
+    const payload = { sessionId: state.activeSessionId, provider, model }
+    if (reasoningEffort) payload.reasoningEffort = reasoningEffort
+    await sendCommand('selectModel', payload)
+  } catch (error) {
+    toast(`切换模型失败：${error.message || error}`, 'bad')
+  }
+}
+
+async function choosePermission(preset) {
+  if (!state.activeSessionId) return
+  try {
+    await sendCommand('setPermission', { sessionId: state.activeSessionId, preset })
+  } catch (error) {
+    toast(`切换权限模式失败：${error.message || error}`, 'bad')
+  }
+}
+
+async function answerApproval(pending, outcome) {
+  if (state.answerBusy.has(pending.id)) return
+  state.answerBusy.add(pending.id)
+  render()
+  try {
+    await sendCommand('answer', {
+      sessionId: pending.sessionId,
+      pendingId: pending.id,
+      kind: 'approval',
+      outcome,
+    })
+  } catch (error) {
+    state.answerBusy.delete(pending.id)
+    toast(`回答失败：${error.message || error}`, 'bad')
+    render()
+  }
+}
+
+async function answerQuestion(pending) {
+  if (state.answerBusy.has(pending.id)) return
+  const answers = (pending.questions || []).map(question => {
+    const draft = state.questionDrafts.get(`${pending.id}:${question.id}`) || { selected: [], custom: '' }
+    const item = { id: question.id, selected: [...draft.selected] }
+    const custom = (draft.custom || '').trim()
+    if (custom) item.custom = custom
+    return item
+  })
+  state.answerBusy.add(pending.id)
+  render()
+  try {
+    await sendCommand('answer', {
+      sessionId: pending.sessionId,
+      pendingId: pending.id,
+      kind: 'question',
+      answer: { answers },
+    })
+  } catch (error) {
+    state.answerBusy.delete(pending.id)
+    toast(`回答失败：${error.message || error}`, 'bad')
+    render()
+  }
+}
+
+async function downloadArtifact(artifact) {
+  try {
+    if (!state.meta) throw new Error('尚未连接设备')
+    const response = await ossRequest('GET', `${state.meta.prefix}artifacts/${artifact.id}`, {})
+    if (!response.ok) throw new Error(`HTTP ${response.status} ${await ossErrorText(response)}`)
+    const packet = new Uint8Array(await response.arrayBuffer())
+    const key = await getAesKey()
+    const plain = await decryptBinary(key, `artifact:${artifact.id}`, packet)
+    if (window.DshAndroid && typeof window.DshAndroid.saveDownload === 'function') {
+      const saved = window.DshAndroid.saveDownload(
+        artifact.name || 'artifact',
+        artifact.mime || 'application/octet-stream',
+        b64encode(plain),
+      )
+      if (!saved) throw new Error('保存到手机下载目录失败')
+      toast(`已保存：${saved}`, 'ok')
+      return
+    }
+    const blob = new Blob([plain], { type: artifact.mime || 'application/octet-stream' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = artifact.name || 'artifact'
+    anchor.rel = 'noopener'
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 60000)
+    toast(`已下载 ${artifact.name || '产物'}`, 'ok')
+  } catch (error) {
+    toast(`下载失败：${error.message || error}`, 'bad')
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Actions                                                             */
+/* ------------------------------------------------------------------ */
+
+function openNewSession() {
+  state.view = 'new'
+  state.activeSessionId = null
+  state.pendingNewSessionId = null
+  state.composerText = ''
+  state.composerFiles = []
+  state.forceFocusComposer = true
+  render()
+}
+
+function openSession(id) {
+  state.activeSessionId = id
+  state.view = 'session'
+  state.forceScrollBottom = true
+  render()
+  schedulePoll(60)
+}
+
+function backToList() {
+  state.view = 'list'
+  state.activeSessionId = null
+  state.pendingNewSessionId = null
+  render()
+}
+
+function toggleProcess(id) {
+  if (state.expanded.has(id)) state.expanded.delete(id)
+  else state.expanded.add(id)
+  render()
+}
+
+function findModel(index, provider, model) {
+  for (const group of index?.catalogs?.models?.groups || []) {
+    if (group.id !== provider) continue
+    for (const item of group.models || []) {
+      if (item.id === model) return item
+    }
+  }
+  return null
+}
+
+function permissionLabel(index, value) {
+  if (!value) return '权限模式'
+  const option = (index?.catalogs?.permissions?.options || []).find(item => item.value === value)
+  return option?.name || value
+}
+
+/* ------------------------------------------------------------------ */
+/* Rendering                                                           */
+/* ------------------------------------------------------------------ */
+
+function connectionClass() {
+  if (state.connected === true) return 'ok'
+  if (state.connected === false) return 'bad'
+  return ''
+}
+
+function renderTopbar() {
+  const pairing = currentPairing()
+  const connLabel = state.connected === true ? '在线' : state.connected === false ? '离线' : '连接中'
+  return h('header', { class: 'topbar' },
+    h('span', { class: `conn-dot ${connectionClass()}`, role: 'img', 'aria-label': connLabel }),
+    h('span', { class: 'conn-text' }, connLabel),
+    h('span', { class: 'title' }, 'DSH Mobile'),
+    h('span', { class: 'spacer' }),
+    pairing
+      ? [
+          h('button', {
+            id: 'device-btn', type: 'button', class: 'device-btn', title: '设备与配对', 'aria-label': '切换设备与配对',
+            onClick: () => { state.showDeviceSheet = true; render() },
+          }, `${pairing.name || pairLabel(pairing)} ▾`),
+          h('button', {
+            id: 'refresh-btn', type: 'button', class: 'icon-btn', title: '刷新', 'aria-label': '刷新',
+            onClick: () => { void refreshNow() },
+          }, '↻'),
+        ]
+      : null,
+  )
+}
+
+function pairLabel(pairing) {
+  return pairing.id.slice(0, 8)
+}
+
+function renderPairItem(pairing, active) {
+  return h('div', { class: `pair-item${active ? ' active' : ''}` },
+    h('div', { class: 'grow' },
+      h('div', { class: 'name' }, pairing.name || pairLabel(pairing)),
+      h('div', { class: 'id' }, pairing.id),
+    ),
+    active
+      ? h('span', { class: 'badge brand' }, '当前')
+      : h('button', { type: 'button', class: 'chip-btn', onClick: () => { void switchPairing(pairing.id) } }, '切换'),
+    h('button', {
+      type: 'button', class: 'chip-btn', style: { color: 'var(--bad)' },
+      onClick: () => { void removePairing(pairing.id) },
+    }, '移除'),
+  )
+}
+
+function pairForm() {
+  return h('div', { class: 'pair-add' },
+    h('div', { class: 'row', style: { marginBottom: '8px' } },
+      h('strong', { style: { fontSize: '14px' } }, '添加配对'),
+      h('span', { class: 'small' }, '粘贴配对链接，或扫描电脑端二维码'),
+    ),
+    h('textarea', {
+      id: 'pair-input', 'aria-label': '配对链接或配对码',
+      placeholder: '粘贴配对链接 / 配对码，或点击下方按钮拍摄/选择二维码图片',
+      value: state.pairInput,
+      onInput: (event) => { state.pairInput = event.target.value },
+    }),
+    h('div', { class: 'pair-row', style: { marginTop: '8px' } },
+      h('button', { type: 'button', class: 'primary-btn', onClick: () => { void pairFromInput() } }, '配对'),
+      h('label', { class: 'chip-btn file-label' },
+        '扫描/选择二维码图片',
+        h('input', {
+          type: 'file', accept: 'image/*', 'aria-label': '扫描或选择配对二维码图片',
+          onChange: (event) => {
+            const file = event.target.files?.[0]
+            event.target.value = ''
+            if (file) void pairFromQrFile(file)
+          },
+        }),
+      ),
+    ),
+  )
+}
+
+function renderPairScreen() {
+  return h('div', { class: 'pair-screen' },
+    h('h1', { class: 'hero' }, '连接你的 DSH 电脑'),
+    h('p', { class: 'hero-sub' }, '在电脑上启动手机 PWA 页面（npx dsh-oss-mobile），并在 DSH 的「设置 → OSS 手机桥」中生成配对二维码。状态与消息都经 AES-256-GCM 加密后通过阿里云 OSS 传输。'),
+    h('div', { class: 'card' },
+      h('h2', { class: 'section-title' }, '配对现有电脑'),
+      h('ol', { class: 'steps' },
+        h('li', null, '在电脑上运行 `npx dsh-oss-mobile --port 4173` 启动手机页面。'),
+        h('li', null, '在 DSH 的「设置 → OSS 手机桥」中保存配置并生成配对二维码。'),
+        h('li', null, `用手机扫描/选择二维码图片，或粘贴配对链接完成配对（当前页面：${location.origin}）。`),
+      ),
+      pairForm(),
+      state.pairings.length > 0
+        ? h('div', { style: { marginTop: '14px' } },
+            h('div', { class: 'small', style: { marginBottom: '8px' } }, '已保存的设备'),
+            h('div', { class: 'pair-list' }, state.pairings.map(pairing => renderPairItem(pairing, false))),
+          )
+        : null,
+    ),
+    h('p', { class: 'small', style: { padding: '0 4px' } }, '提示：局域网 HTTP 下浏览器摄像头直播扫码不可用，请使用「扫码/选择二维码图片」拍摄二维码，或直接粘贴配对链接。'),
+  )
+}
+
+function renderDeviceSheet() {
+  const pairing = currentPairing()
+  return h('div', {
+    class: 'sheet-backdrop',
+    onClick: (event) => { if (event.target === event.currentTarget) { state.showDeviceSheet = false; render() } },
+  },
+    h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'device-sheet-title' },
+      h('div', { class: 'sheet-head' },
+        h('h2', { id: 'device-sheet-title' }, '设备与配对'),
+        h('button', { type: 'button', class: 'chip-btn', onClick: () => { state.showDeviceSheet = false; render() } }, '关闭'),
+      ),
+      h('div', { class: 'pair-list' }, state.pairings.map(item => renderPairItem(item, item.id === state.activeId))),
+      pairing ? null : h('div', { class: 'small', style: { marginBottom: '10px' } }, '当前没有已激活的设备。'),
+      pairForm(),
+    ),
+  )
+}
+
+function renderSessionList(index) {
+  const sessions = index.sessions || []
+  return h('div', null,
+    h('div', { class: 'list-head' },
+      h('h2', null, '会话'),
+      h('div', { class: 'row' },
+        h('span', { class: 'small' }, `${sessions.length} 个会话`),
+        h('button', { id: 'new-session-btn', type: 'button', class: 'chip-btn', onClick: openNewSession }, '＋ 新会话'),
+      ),
+    ),
+    sessions.length === 0
+      ? h('div', { class: 'empty' }, '电脑端还没有可展示的会话。在 DSH 中新建会话并发送一条消息后，这里会自动出现。')
+      : h('div', { class: 'session-list' }, sessions.map(session => {
+          const meta = []
+          if (session.running) meta.push(h('span', { class: 'badge running' }, '● ' + runningLabel(session)))
+          if ((session.queue || []).length > 0) meta.push(h('span', { class: 'badge queue' }, `排队 ${session.queue.length}`))
+          if ((session.pending || []).length > 0) meta.push(h('span', { class: 'badge pending' }, `待处理 ${session.pending.length}`))
+          if (session.model) meta.push(h('span', { class: 'badge' }, `${session.model.provider}/${session.model.model}`))
+          if (session.permission?.currentValue) meta.push(h('span', { class: 'badge' }, permissionLabel(index, session.permission.currentValue)))
+          const context = contextText(session.context)
+          if (context) meta.push(h('span', { class: 'badge' }, context))
+          meta.push(h('span', null, relTime(session.updatedAt)))
+          return h('button', {
+            type: 'button', class: 'session-card', key: session.id,
+            onClick: () => openSession(session.id),
+          },
+            h('div', { class: 's-title' }, session.title || '新会话'),
+            h('div', { class: 's-meta' }, meta),
+            session.goal?.objective
+              ? h('div', { class: 's-goal' }, `目标 · ${goalPhaseLabel(session.goal.phase)} · ${session.goal.objective}`)
+              : null,
+          )
+        })),
+  )
+}
+
+function pendingReason(pending) {
+  if (pending.displayReason && typeof pending.displayReason === 'object') {
+    const lang = typeof navigator !== 'undefined' ? (navigator.language || '') : ''
+    if (lang.startsWith('zh')) return pending.displayReason.zh || pending.displayReason.en || pending.reason || ''
+    return pending.displayReason.en || pending.displayReason.zh || pending.reason || ''
+  }
+  return pending.reason || ''
+}
+
+function renderPendingCard(pending) {
+  if (pending.kind === 'approval') {
+    const busy = state.answerBusy.has(pending.id)
+    const reason = pendingReason(pending)
+    return h('div', { class: 'pending-card', key: pending.id },
+      h('div', { class: 'p-title' }, `需要审批 · ${pending.toolName || '工具'}`),
+      reason ? h('div', { class: 'p-reason' }, reason) : null,
+      h('div', { class: 'p-actions' },
+        h('button', { type: 'button', class: 'primary-btn', disabled: busy, onClick: () => { void answerApproval(pending, 'allowed-once') } }, busy ? '处理中…' : '批准'),
+        h('button', { type: 'button', class: 'danger-btn', disabled: busy, onClick: () => { void answerApproval(pending, 'rejected') } }, '拒绝'),
+      ),
+    )
+  }
+  const busy = state.answerBusy.has(pending.id)
+  const items = (pending.questions || []).map(question => {
+    const key = `${pending.id}:${question.id}`
+    let draft = state.questionDrafts.get(key)
+    if (!draft) {
+      draft = { selected: [], custom: '' }
+      state.questionDrafts.set(key, draft)
+    }
+    const options = Array.isArray(question.options) ? question.options : []
+    const inputType = question.multiSelect ? 'checkbox' : 'radio'
+    return h('div', { class: 'question-item', key },
+      question.header ? h('div', { class: 'small' }, question.header) : null,
+      h('div', { class: 'q-text' }, question.question || question.id),
+      question.detail ? h('div', { class: 'q-detail' }, question.detail) : null,
+      ...options.map((option, optionIndex) => {
+        const checked = draft.selected.includes(option.label)
+        const inputId = `q-${pending.id}-${question.id}-${optionIndex}`.replace(/[^A-Za-z0-9_-]/g, '_')
+        return h('label', { class: `option-row${checked ? ' selected' : ''}`, for: inputId },
+          h('input', {
+            id: inputId, type: inputType, name: `${pending.id}-${question.id}`,
+            checked,
+            onChange: () => {
+              if (question.multiSelect) {
+                if (draft.selected.includes(option.label)) {
+                  draft.selected = draft.selected.filter(label => label !== option.label)
+                } else {
+                  draft.selected = [...draft.selected, option.label]
+                }
+              } else {
+                draft.selected = [option.label]
+              }
+              state.questionDrafts.set(key, draft)
+              render()
+            },
+          }),
+          h('div', { class: 'grow' },
+            h('div', null, option.label),
+            option.description ? h('div', { class: 'option-desc' }, option.description) : null,
+          ),
+        )
+      }),
+      h('textarea', {
+        id: 'q-custom-' + key.replace(/[^A-Za-z0-9_-]/g, '_'),
+        'aria-label': '回答',
+        placeholder: options.length > 0 ? '其他回答（可选）' : '输入回答',
+        value: draft.custom,
+        onInput: (event) => { draft.custom = event.target.value; state.questionDrafts.set(key, draft) },
+      }),
+    )
+  })
+  return h('div', { class: 'pending-card', key: pending.id },
+    h('div', { class: 'p-title' }, '需要回答'),
+    ...items,
+    h('div', { class: 'p-actions' },
+      h('button', { type: 'button', class: 'primary-btn', disabled: busy, onClick: () => { void answerQuestion(pending) } }, busy ? '处理中…' : '提交回答'),
+    ),
+  )
+}
+
+function renderProcessCard(item) {
+  const open = state.expanded.has(item.id)
+  const summary = []
+  summary.push(`${item.steps || 0} 步`)
+  summary.push(`${item.toolCalls || 0} 次工具调用`)
+  if (item.thinkingSegments) summary.push(`思考 ${item.thinkingSegments} 段/${item.thinkingChars || 0} 字`)
+  summary.push(`耗时 ${fmtDuration(item.durationMs)}`)
+  const toolEntries = Object.entries(item.toolCounts || {})
+  return h('div', { class: `process-card${open ? ' open' : ''}`, key: item.id },
+    h('button', { type: 'button', id: 'process-head-' + String(item.id).replace(/[^A-Za-z0-9_-]/g, '_'), class: 'process-head', onClick: () => toggleProcess(item.id), 'aria-expanded': open ? 'true' : 'false' },
+      h('span', { class: 'caret' }, '▶'),
+      h('span', { class: 'process-summary' }, summary.join(' · ')),
+      h('span', { class: 'small' }, open ? '收起' : '展开'),
+    ),
+    h('div', { class: 'process-body' },
+      h('div', { class: 'metric-grid' },
+        h('div', { class: 'metric' }, h('div', { class: 'm-k' }, '步数'), h('div', { class: 'm-v' }, String(item.steps || 0))),
+        h('div', { class: 'metric' }, h('div', { class: 'm-k' }, '工具调用数'), h('div', { class: 'm-v' }, String(item.toolCalls || 0))),
+        h('div', { class: 'metric' }, h('div', { class: 'm-k' }, '思考段数/字数'), h('div', { class: 'm-v' }, `${item.thinkingSegments || 0} 段 / ${item.thinkingChars || 0} 字`)),
+        h('div', { class: 'metric' }, h('div', { class: 'm-k' }, '耗时'), h('div', { class: 'm-v' }, fmtDuration(item.durationMs))),
+      ),
+      h('div', { class: 'tool-counts' },
+        toolEntries.length > 0
+          ? toolEntries.map(([name, count]) => h('span', { class: 'tool-tag', key: name }, `${name} × ${count}`))
+          : h('span', { class: 'small' }, '无工具调用'),
+      ),
+    ),
+  )
+}
+
+function splitTableRow(line) {
+  let value = line.trim()
+  if (value.startsWith('|')) value = value.slice(1)
+  if (value.endsWith('|')) value = value.slice(0, -1)
+  return value.split('|').map(cell => cell.trim())
+}
+
+function appendInlineMarkdown(parent, text) {
+  const source = String(text || '')
+  const pattern = /(`[^`\n]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)\n]+\)|\*[^*\n]+\*)/g
+  let last = 0
+  let match
+  const appendText = (value) => {
+    if (value) parent.appendChild(document.createTextNode(value))
+  }
+  while ((match = pattern.exec(source)) !== null) {
+    if (match.index > last) appendText(source.slice(last, match.index))
+    const token = match[0]
+    if (token.startsWith('`')) {
+      parent.appendChild(h('code', { class: 'md-inline' }, token.slice(1, -1)))
+    } else if (token.startsWith('**')) {
+      const strong = document.createElement('strong')
+      appendInlineMarkdown(strong, token.slice(2, -2))
+      parent.appendChild(strong)
+    } else if (token.startsWith('[')) {
+      const linkMatch = /^\[([^\]]+)\]\(([^)\n]+)\)$/.exec(token)
+      if (linkMatch) {
+        const label = linkMatch[1]
+        const url = linkMatch[2].trim().replace(/^<|>$/g, '')
+        if (/^https?:\/\//i.test(url)) {
+          const anchor = h('a', { class: 'md-link', href: url, target: '_blank', rel: 'noopener noreferrer' }, label)
+          parent.appendChild(anchor)
+        } else {
+          parent.appendChild(document.createTextNode(label))
+          parent.appendChild(h('span', { class: 'md-link-raw' }, ` (${url})`))
+        }
+      } else {
+        appendText(token)
+      }
+    } else if (token.startsWith('*')) {
+      const em = document.createElement('em')
+      appendInlineMarkdown(em, token.slice(1, -1))
+      parent.appendChild(em)
+    } else {
+      appendText(token)
+    }
+    last = pattern.lastIndex
+  }
+  if (last < source.length) appendText(source.slice(last))
+}
+
+function renderMarkdown(text) {
+  const fragment = document.createDocumentFragment()
+  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n')
+  let index = 0
+  const isBlockStart = (line) => /^```/.test(line) || /^#{1,6}\s+/.test(line)
+    || /^\s*[-*+]\s+/.test(line) || /^\s*\d+[.)]\s+/.test(line)
+    || /^\s*\|/.test(line) || /^\s*>\s?/.test(line)
+  while (index < lines.length) {
+    const line = lines[index]
+    if (/^\s*$/.test(line)) { index += 1; continue }
+    if (/^```/.test(line)) {
+      const codeLines = []
+      index += 1
+      while (index < lines.length && !/^```/.test(lines[index])) {
+        codeLines.push(lines[index])
+        index += 1
+      }
+      if (index < lines.length) index += 1
+      const pre = document.createElement('pre')
+      pre.className = 'md-code'
+      pre.appendChild(document.createElement('code')).textContent = codeLines.join('\n')
+      fragment.appendChild(pre)
+      continue
+    }
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line)
+    if (heading) {
+      const level = Math.min(6, heading[1].length)
+      const node = document.createElement('div')
+      node.className = `md-h md-h${level}`
+      appendInlineMarkdown(node, heading[2])
+      fragment.appendChild(node)
+      index += 1
+      continue
+    }
+    if (/^\s*[-*+]\s+/.test(line)) {
+      const list = document.createElement('ul')
+      list.className = 'md-list'
+      while (index < lines.length && /^\s*[-*+]\s+/.test(lines[index])) {
+        const item = document.createElement('li')
+        appendInlineMarkdown(item, lines[index].replace(/^\s*[-*+]\s+/, ''))
+        list.appendChild(item)
+        index += 1
+      }
+      fragment.appendChild(list)
+      continue
+    }
+    if (/^\s*\d+[.)]\s+/.test(line)) {
+      const list = document.createElement('ol')
+      list.className = 'md-list'
+      while (index < lines.length && /^\s*\d+[.)]\s+/.test(lines[index])) {
+        const item = document.createElement('li')
+        appendInlineMarkdown(item, lines[index].replace(/^\s*\d+[.)]\s+/, ''))
+        list.appendChild(item)
+        index += 1
+      }
+      fragment.appendChild(list)
+      continue
+    }
+    if (/^\s*\|/.test(line) && index + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[index + 1])) {
+      const header = splitTableRow(line)
+      index += 2
+      const rows = []
+      while (index < lines.length && /^\s*\|/.test(lines[index])) {
+        rows.push(splitTableRow(lines[index]))
+        index += 1
+      }
+      const wrap = document.createElement('div')
+      wrap.className = 'md-table-wrap'
+      const table = document.createElement('table')
+      table.className = 'md-table'
+      const thead = document.createElement('thead')
+      const headRow = document.createElement('tr')
+      for (const cell of header) {
+        const th = document.createElement('th')
+        appendInlineMarkdown(th, cell)
+        headRow.appendChild(th)
+      }
+      thead.appendChild(headRow)
+      table.appendChild(thead)
+      const tbody = document.createElement('tbody')
+      for (const row of rows) {
+        const tr = document.createElement('tr')
+        for (let column = 0; column < header.length; column += 1) {
+          const td = document.createElement('td')
+          appendInlineMarkdown(td, row[column] || '')
+          tr.appendChild(td)
+        }
+        tbody.appendChild(tr)
+      }
+      table.appendChild(tbody)
+      wrap.appendChild(table)
+      fragment.appendChild(wrap)
+      continue
+    }
+    if (/^\s*>\s?/.test(line)) {
+      const quote = document.createElement('blockquote')
+      quote.className = 'md-quote'
+      while (index < lines.length && /^\s*>\s?/.test(lines[index])) {
+        const paragraph = document.createElement('div')
+        appendInlineMarkdown(paragraph, lines[index].replace(/^\s*>\s?/, ''))
+        quote.appendChild(paragraph)
+        index += 1
+      }
+      fragment.appendChild(quote)
+      continue
+    }
+    const paragraph = document.createElement('div')
+    paragraph.className = 'md-p'
+    const paragraphLines = []
+    while (index < lines.length && !/^\s*$/.test(lines[index]) && !isBlockStart(lines[index])) {
+      paragraphLines.push(lines[index])
+      index += 1
+    }
+    if (paragraphLines.length === 0) {
+      // A line that looked like a block opener but was not consumed above
+      // (for example a lone '|' line without a table separator) still belongs
+      // to a paragraph; consume it so rendering always makes progress.
+      paragraphLines.push(lines[index])
+      index += 1
+    }
+    appendInlineMarkdown(paragraph, paragraphLines.join('\n'))
+    fragment.appendChild(paragraph)
+  }
+  return fragment
+}
+
+function renderTimelineItem(item) {
+  if (item.type === 'process') return renderProcessCard(item)
+  if (item.type === 'user') {
+    const files = Array.isArray(item.files) ? item.files : []
+    return h('div', { class: 'msg user', key: `u-${item.seq}` },
+      h('div', { class: 'msg-label' }, `你 · ${fmtTime(item.time)}`),
+      item.text ? h('div', null, item.text) : null,
+      files.length > 0 ? h('div', { class: 'files' }, files.map((file, index) => h('span', { class: 'file-chip', key: index }, `${file.type === 'image' ? '图片' : '文件'}：${file.name || '未命名'}${file.bytes !== undefined ? ` · ${fmtBytes(file.bytes)}` : ''}`))) : null,
+    )
+  }
+  if (item.type === 'assistant') {
+    const body = h('div', { class: 'msg-body' })
+    body.appendChild(renderMarkdown(item.text || ''))
+    return h('div', { class: 'msg assistant', key: `a-${item.seq}` },
+      h('div', { class: 'msg-label' }, `Assistant · ${fmtTime(item.time)}${item.interrupted ? ' · 已中断' : ''}`),
+      body,
+    )
+  }
+  return null
+}
+
+function renderArtifacts(artifacts) {
+  if (!Array.isArray(artifacts) || artifacts.length === 0) return null
+  const seen = new Set()
+  const unique = artifacts.filter(artifact => {
+    if (!artifact || !artifact.id || seen.has(artifact.id)) return false
+    seen.add(artifact.id)
+    return true
+  })
+  if (unique.length === 0) return null
+  return h('div', { class: 'artifacts' },
+    h('div', { class: 'small', style: { fontWeight: 600 } }, '产物'),
+    ...unique.map(artifact => h('div', { class: 'artifact-row', key: artifact.id },
+      h('div', { class: 'a-name' }, artifact.name || artifact.id),
+      h('div', { class: 'a-size' }, fmtBytes(artifact.size)),
+      h('button', { type: 'button', class: 'chip-btn', onClick: () => { void downloadArtifact(artifact) } }, '下载'),
+    )),
+  )
+}
+
+function modelControls(index, meta) {
+  const groups = index?.catalogs?.models?.groups || []
+  const current = meta.model || {}
+  const currentKey = current.provider && current.model ? `${current.provider}::${current.model}` : ''
+  const field = (label, control, full) => h('label', { class: `control-field${full ? ' full' : ''}` },
+    h('span', { class: 'control-label' }, label), control)
+  const select = h('select', {
+    'aria-label': '模型',
+    onChange: (event) => {
+      const value = event.target.value
+      if (!value) return
+      const [provider, model] = value.split('::')
+      const info = findModel(index, provider, model)
+      const effort = info?.reasoning?.defaultEffort || ''
+      void chooseModel(provider, model, effort || undefined)
+    },
+  })
+  select.appendChild(h('option', { value: '' }, '选择模型'))
+  for (const group of groups) {
+    const optgroup = h('optgroup', { label: group.name || group.id })
+    for (const model of group.models || []) {
+      optgroup.appendChild(h('option', { value: `${group.id}::${model.id}` }, model.name || model.id))
+    }
+    select.appendChild(optgroup)
+  }
+  if (currentKey && !findModel(index, current.provider, current.model)) {
+    select.appendChild(h('option', { value: currentKey }, `${current.provider}/${current.model}`))
+  }
+  select.value = currentKey
+  const controls = [field('模型', select, true)]
+  const info = current.provider && current.model ? findModel(index, current.provider, current.model) : null
+  const efforts = info?.reasoning?.efforts || []
+  if (efforts.length > 0) {
+    const effortSelect = h('select', {
+      'aria-label': '思考强度',
+      onChange: (event) => {
+        void chooseModel(current.provider, current.model, event.target.value || undefined)
+      },
+    })
+    effortSelect.appendChild(h('option', { value: '' }, '默认思考强度'))
+    for (const effort of efforts) {
+      effortSelect.appendChild(h('option', { value: effort.id }, effort.name || effort.id))
+    }
+    if (current.reasoningEffort && !efforts.some(effort => effort.id === current.reasoningEffort)) {
+      effortSelect.appendChild(h('option', { value: current.reasoningEffort }, current.reasoningEffort))
+    }
+    effortSelect.value = current.reasoningEffort || ''
+    controls.push(field('思考强度', effortSelect))
+  }
+  const options = index?.catalogs?.permissions?.options || []
+  const currentPermission = meta.permission?.currentValue || ''
+  if (options.length > 0) {
+    const permissionSelect = h('select', {
+      'aria-label': '权限模式',
+      onChange: (event) => { void choosePermission(event.target.value) },
+    })
+    if (currentPermission && !options.some(option => option.value === currentPermission)) {
+      permissionSelect.appendChild(h('option', { value: currentPermission }, currentPermission))
+    }
+    for (const option of options) {
+      permissionSelect.appendChild(h('option', { value: option.value }, option.name || option.value))
+    }
+    permissionSelect.value = currentPermission
+    controls.push(field('权限模式', permissionSelect))
+  }
+  return controls
+}
+
+const composer = {
+  rootEl: null,
+  slashMenu: null,
+  pendingJump: null,
+  attach: null,
+  textarea: null,
+  fileInput: null,
+  stopButton: null,
+  sendButton: null,
+  hint: null,
+  meta: null,
+  attachSignature: null,
+}
+
+function resizeComposerTextarea(textarea) {
+  if (!textarea) return
+  textarea.style.height = 'auto'
+  textarea.style.height = `${Math.min(160, Math.max(44, textarea.scrollHeight))}px`
+}
+
+function updateComposerAttachments() {
+  if (!composer.attach) return
+  const files = state.composerFiles
+  const signature = files.map((file, index) => `${index}:${file.name || ''}:${file.size || 0}:${file.type || ''}`).join('|')
+  if (signature === composer.attachSignature) return
+  composer.attachSignature = signature
+  composer.attach.replaceChildren()
+  if (files.length === 0) {
+    composer.attach.hidden = true
+    return
+  }
+  composer.attach.hidden = false
+  for (let index = 0; index < files.length; index += 1) {
+    const file = files[index]
+    const chip = document.createElement('span')
+    chip.className = 'file-chip'
+    chip.textContent = `${file.name || '文件'} · ${fmtBytes(file.size)}`
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.setAttribute('aria-label', '移除附件')
+    remove.textContent = '×'
+    remove.addEventListener('click', () => {
+      state.composerFiles.splice(index, 1)
+      updateComposerAttachments()
+      updateSendButton()
+    })
+    chip.appendChild(remove)
+    composer.attach.appendChild(chip)
+  }
+}
+
+function ensureComposer() {
+  if (composer.rootEl) return composer
+  const root = document.getElementById('composer-root')
+  if (!root) return null
+  const slashMenu = h('div', { class: 'slash-menu', id: 'slash-menu', hidden: true })
+  const pendingJump = h('button', {
+    id: 'pending-jump', type: 'button', class: 'pending-jump', hidden: true,
+    onClick: () => { document.getElementById('pending-list')?.scrollIntoView({ block: 'center' }) },
+  }, '')
+  const attach = h('div', { class: 'composer-attach', hidden: true })
+  const textarea = h('textarea', {
+    id: 'composer-text', rows: 1, placeholder: '输入消息，/ 调用命令', 'aria-label': '消息内容',
+  })
+  textarea.addEventListener('input', (event) => {
+    state.composerText = event.target.value
+    resizeComposerTextarea(event.target)
+    updateSlashMenu()
+    updateSendButton()
+  })
+  textarea.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && window.matchMedia?.('(min-width: 700px)').matches) {
+      event.preventDefault()
+      void sendMessage()
+    }
+  })
+  const fileInput = h('input', {
+    type: 'file', multiple: true, 'aria-label': '添加文件',
+    onChange: (event) => {
+      const picked = Array.from(event.target.files || [])
+      event.target.value = ''
+      if (picked.length > 0) {
+        state.composerFiles = [...state.composerFiles, ...picked]
+        updateComposerAttachments()
+        updateSendButton()
+      }
+    },
+  })
+  const fileLabel = h('label', { class: 'chip-btn file-label' }, '添加文件', fileInput)
+  const stopButton = h('button', {
+    type: 'button', class: 'danger-btn',
+    onClick: () => { if (composer.meta && composer.meta.id) void stopSession(composer.meta.id) },
+  }, '停止')
+  stopButton.hidden = true
+  const sendButton = h('button', {
+    id: 'send-btn', type: 'button', class: 'send-btn', disabled: true,
+    onClick: () => { void sendMessage() },
+  }, '发送')
+  const hint = h('div', { class: 'hint-line' }, '内容端到端加密，仅经 OSS 传输')
+  const box = h('div', { class: 'composer-box' },
+    attach,
+    textarea,
+    h('div', { class: 'composer-row' },
+      fileLabel,
+      h('div', { class: 'spacer' }),
+      stopButton,
+      sendButton,
+    ),
+  )
+  const inner = h('div', { class: 'composer-inner' }, slashMenu, pendingJump, box, hint)
+  const rootEl = h('div', { class: 'composer', id: 'composer-el' }, inner)
+  root.replaceChildren(rootEl)
+  Object.assign(composer, {
+    rootEl, slashMenu, pendingJump, attach, textarea, fileInput, stopButton, sendButton, hint,
+    meta: null, attachSignature: null,
+  })
+  return composer
+}
+
+function updateComposer(meta) {
+  const current = ensureComposer()
+  if (!current) return
+  current.meta = meta || null
+  if (!meta) {
+    current.rootEl.style.display = 'none'
+    current.slashMenu.hidden = true
+    return
+  }
+  current.rootEl.style.display = ''
+  if (current.textarea.value !== state.composerText) {
+    current.textarea.value = state.composerText
+    resizeComposerTextarea(current.textarea)
+  }
+  const pendingCount = Array.isArray(meta.pending) ? meta.pending.length : 0
+  if (pendingCount > 0) {
+    current.pendingJump.hidden = false
+    current.pendingJump.textContent = `待处理 ${pendingCount} 项 · 点击查看`
+  } else {
+    current.pendingJump.hidden = true
+  }
+  current.stopButton.hidden = meta.running !== true
+  const slashCount = (state.index?.catalogs?.commands || []).length
+  current.hint.textContent = slashCount > 0 ? '输入 / 查看 Slash 命令 · 内容端到端加密' : '内容端到端加密，仅经 OSS 传输'
+  updateComposerAttachments()
+  updateSendButton()
+  updateSlashMenu()
+}
+
+
+function updateSendButton() {
+  const button = document.querySelector('.send-btn')
+  if (!button) return
+  button.disabled = state.sending || (!state.composerText.trim() && state.composerFiles.length === 0)
+  button.textContent = state.sending ? '发送中…' : '发送'
+}
+
+function updateSlashMenu() {
+  const menu = document.getElementById('slash-menu')
+  if (!menu) return
+  const raw = state.composerText
+  const value = raw.trimStart()
+  if (!value.startsWith('/') || /\s/.test(value.slice(1))) {
+    menu.hidden = true
+    menu.replaceChildren()
+    return
+  }
+  const prefix = value.slice(1).toLowerCase()
+  const commands = (state.index?.catalogs?.commands || [])
+    .filter(command => command.name.toLowerCase().startsWith(prefix))
+    .slice(0, 8)
+  if (commands.length === 0) {
+    menu.hidden = true
+    menu.replaceChildren()
+    return
+  }
+  menu.hidden = false
+  menu.replaceChildren(...commands.map(command => h('button', {
+    type: 'button', class: 'slash-item',
+    onClick: () => {
+      state.composerText = `/${command.name}${command.hint ? ' ' : ''}`
+      const textarea = document.getElementById('composer-text')
+      if (textarea) {
+        textarea.value = state.composerText
+        textarea.focus()
+        const length = state.composerText.length
+        try { textarea.setSelectionRange(length, length) } catch { /* ignore */ }
+      }
+      updateSlashMenu()
+      updateSendButton()
+    },
+  },
+    h('span', { class: 'cmd' }, `/${command.name}`),
+    h('span', { class: 'desc' }, `${command.description || ''}${command.hint ? ` · ${command.hint}` : ''}`),
+  )))
+}
+
+function splitQueue(meta) {
+  const queued = []
+  const pendingSteer = []
+  const queue = Array.isArray(meta?.queue) ? meta.queue : []
+  for (const item of queue) {
+    if (!item) continue
+    if (item.placement === 'steer' || item.steerable === false) pendingSteer.push(item)
+    else queued.push(item)
+  }
+  return { queued, pendingSteer }
+}
+
+function renderQueueRow(meta, item, canSteer) {
+  const busy = state.queueBusy.has(item.id)
+  const files = Array.isArray(item.files) ? item.files : []
+  return h('div', { class: 'queue-row', key: item.id },
+    h('div', { class: 'grow' },
+      h('div', { class: 'queue-text' }, item.text || '（附件）'),
+      files.length > 0
+        ? h('div', { class: 'files', style: { marginTop: '4px', display: 'flex', flexWrap: 'wrap', gap: '5px' } },
+            files.map((file, index) => h('span', { class: 'file-chip', key: index }, `${file.type === 'image' ? '图片' : '文件'}：${file.name || '未命名'}`)))
+        : null,
+      h('div', { class: 'small' }, item.placement === 'steer' ? '下一步将插入当前轮，无需再次操作' : '等待当前回合结束'),
+    ),
+    canSteer
+      ? h('button', {
+          type: 'button', class: 'chip-btn primary', disabled: busy,
+          onClick: () => { void steerQueued(meta.id, item.id) },
+        }, busy ? '发送中…' : '立即发送')
+      : h('span', { class: 'badge brand' }, '待下一步'),
+  )
+}
+
+function renderQueue(meta) {
+  const { queued, pendingSteer } = splitQueue(meta)
+  if (queued.length === 0 && pendingSteer.length === 0) return null
+  const children = []
+  if (queued.length > 0) {
+    children.push(h('div', { class: 'queue-title' }, `排队中 · ${queued.length}`))
+    for (const item of queued) children.push(renderQueueRow(meta, item, item.steerable !== false))
+  }
+  if (pendingSteer.length > 0) {
+    children.push(h('div', { class: 'queue-title' }, `已加入当前轮 · ${pendingSteer.length}`))
+    for (const item of pendingSteer) children.push(renderQueueRow(meta, item, false))
+  }
+  return h('div', { class: 'queue-box', id: 'queue-list' }, ...children)
+}
+
+function renderSessionView(index, meta, data) {
+  const pending = Array.isArray(meta.pending) ? meta.pending : []
+  const goal = meta.goal
+  const sticky = h('div', { class: 'session-head-sticky' },
+    h('button', { id: 'back-to-list', type: 'button', class: 'back', onClick: backToList }, '‹ 返回会话列表'),
+    h('div', { class: 's-name' }, meta.title || data?.title || '会话'),
+    h('div', { class: 'row', style: { marginTop: '4px' } },
+      h('span', {
+        id: 'session-live-badge',
+        class: meta.running ? 'badge running' : 'badge',
+      }, meta.running ? '● ' + runningLabel(meta) : '空闲'),
+      splitQueue(meta).queued.length > 0 ? h('span', { class: 'badge queue' }, `排队 ${splitQueue(meta).queued.length}`) : null,
+      splitQueue(meta).pendingSteer.length > 0 ? h('span', { class: 'badge' }, `待下一步 ${splitQueue(meta).pendingSteer.length}`) : null,
+      pending.length > 0 ? h('span', { class: 'badge pending' }, `待处理 ${pending.length}`) : null,
+      contextText(meta.context) ? h('span', { class: 'badge' }, contextText(meta.context)) : null,
+      h('span', { id: 'session-time', class: 'small' }, relTime(meta.updatedAt)),
+    ),
+  )
+  const panel = h('div', { class: 'session-panel' },
+    h('div', { class: 'controls' }, modelControls(index, meta)),
+    goal?.objective
+      ? h('div', { class: 'goal-box' },
+          h('div', { class: 'g-label' }, `目标 · ${goalPhaseLabel(goal.phase)}${goal.maxGoalRounds ? ` · 第 ${goal.roundsStarted || 0}/${goal.maxGoalRounds} 轮` : ''}`),
+          h('div', null, goal.objective),
+        )
+      : null,
+  )
+
+  const timeline = h('div', { class: 'timeline' })
+  if (!data) {
+    timeline.appendChild(h('div', { class: 'empty' }, meta.sessionEtag ? '正在读取会话…' : '电脑端尚未同步这个会话的内容。'))
+  } else {
+    const items = Array.isArray(data.items) ? data.items : []
+    if (items.length === 0) timeline.appendChild(h('div', { class: 'empty' }, '暂无消息'))
+    for (const item of items) {
+      const node = renderTimelineItem(item)
+      if (node) timeline.appendChild(node)
+    }
+  }
+  const artifacts = renderArtifacts(meta.artifacts || data?.artifacts || [])
+  return h('div', null,
+    sticky,
+    panel,
+    pending.length > 0 ? h('div', { class: 'pending-list', id: 'pending-list' }, pending.map(renderPendingCard)) : null,
+    timeline,
+    artifacts,
+    renderQueue(meta),
+    data ? null : h('div', { class: 'small', style: { padding: '0 2px 10px' } }, meta.sessionEtag ? '正在加载…' : '等待电脑端同步…'),
+  )
+}
+
+function renderNewSessionView() {
+  const sticky = h('div', { class: 'session-head-sticky' },
+    h('button', { id: 'back-to-list', type: 'button', class: 'back', onClick: backToList }, '‹ 返回会话列表'),
+    h('div', { class: 's-name' }, '新会话'),
+    h('div', { class: 'row', style: { marginTop: '4px' } },
+      h('span', { class: 'badge' }, '发送第一条消息后创建'),
+    ),
+  )
+  return h('div', null,
+    sticky,
+    h('div', { class: 'empty', style: { padding: '18px 12px' } }, '在下方输入消息或添加附件，发送后将在这台电脑上新建一个会话。'),
+  )
+}
+
+function renderContent() {
+  if (!currentPairing()) return renderPairScreen()
+  if (!state.index) {
+    if (state.error) {
+      return h('div', { class: 'card', style: { marginTop: '16px' } },
+        h('h2', { class: 'section-title' }, '尚未连接'),
+        h('div', { class: 'muted', style: { wordBreak: 'break-word' } }, state.error),
+        h('div', { class: 'row', style: { marginTop: '12px' } },
+          h('button', { type: 'button', class: 'primary-btn', onClick: () => { void refreshNow() } }, '重试'),
+        ),
+      )
+    }
+    return h('div', { class: 'loading' }, state.initializing ? '正在连接电脑端…' : '等待电脑端发布状态…')
+  }
+  if (state.view === 'new') return renderNewSessionView()
+  if (state.view === 'session' && state.activeSessionId) {
+    const meta = state.index.sessions.find(session => session.id === state.activeSessionId)
+    if (meta) {
+      const data = state.sessions.get(meta.id)?.data || null
+      return renderSessionView(state.index, meta, data)
+    }
+    state.view = 'list'
+    state.activeSessionId = null
+  }
+  return renderSessionList(state.index)
+}
+
+function isEditableElement(element) {
+  if (!element) return false
+  const tag = element.tagName
+  if (tag === 'TEXTAREA') return !element.disabled && !element.readOnly
+  if (tag === 'INPUT') {
+    const type = String(element.getAttribute('type') || 'text').toLowerCase()
+    const nonText = ['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'range', 'color', 'hidden', 'image']
+    return !nonText.includes(type) && !element.disabled && !element.readOnly
+  }
+  return element.isContentEditable === true
+}
+
+function catalogKey() {
+  const catalogs = state.index?.catalogs
+  if (!catalogs) return ''
+  const models = (catalogs.models?.groups || []).map(group => `${group.id}:${(group.models || []).length}`).join(',')
+  const permissions = (catalogs.permissions?.options || []).map(option => option.value).join(',')
+  const commands = (catalogs.commands || []).map(command => command.name).join(',')
+  return `${models}|${permissions}|${commands}`
+}
+
+/**
+ * Signature of the non-dynamic parts of the current view. Background polling
+ * uses it to avoid replacing a long timeline when only live status or the
+ * relative timestamp changed. Returns null for views that are cheap to
+ * rebuild each time (session list).
+ */
+function backgroundContentKey() {
+  if (!currentPairing()) return 'pair'
+  if (!state.index) return `noindex:${state.initializing ? 1 : 0}:${state.error || ''}`
+  if (state.view === 'new') return 'new'
+  if (state.view === 'session' && state.activeSessionId) {
+    const meta = state.index.sessions.find(session => session.id === state.activeSessionId)
+    if (!meta) return null
+    const data = state.sessions.get(meta.id)
+    return JSON.stringify({
+      id: meta.id,
+      title: meta.title || null,
+      running: meta.running === true,
+      model: meta.model || null,
+      permission: meta.permission || null,
+      goal: meta.goal || null,
+      context: meta.context || null,
+      queue: meta.queue || [],
+      pending: meta.pending || [],
+      artifacts: meta.artifacts || [],
+      sessionEtag: meta.sessionEtag || null,
+      dataEtag: data?.etag || null,
+      dataTitle: data?.data?.title || null,
+      itemCount: data?.data?.items?.length || 0,
+      catalogs: catalogKey(),
+    })
+  }
+  return null
+}
+
+function updateSessionDynamic(meta) {
+  if (!meta) return
+  const badge = document.getElementById('session-live-badge')
+  if (badge) {
+    badge.textContent = meta.running ? '● ' + runningLabel(meta) : '空闲'
+    badge.className = meta.running ? 'badge running' : 'badge'
+  }
+  const time = document.getElementById('session-time')
+  if (time) time.textContent = relTime(meta.updatedAt)
+}
+
+function ensureAppRegions(root) {
+  let topbar = document.getElementById('topbar-root')
+  let banner = document.getElementById('banner-root')
+  let content = document.getElementById('content-root')
+  let sheet = document.getElementById('sheet-root')
+  if (!topbar || !banner || !content || !sheet) {
+    root.replaceChildren()
+    const make = (id) => { const node = document.createElement('div'); node.id = id; root.appendChild(node); return node }
+    topbar = make('topbar-root')
+    banner = make('banner-root')
+    content = make('content-root')
+    sheet = make('sheet-root')
+  }
+  return { topbar, banner, content, sheet }
+}
+
+function render(force = true) {
+  const root = document.getElementById('app')
+  if (!root) return
+  // Background polling must not replace the DOM while the user is typing in
+  // a text field/textarea inside the content area: replacing the focused node
+  // would blur it and break Android WebView's IME composition. The composer
+  // lives outside this root, so typing there never blocks content updates.
+  if (!force && isEditableElement(document.activeElement) && root.contains(document.activeElement)) {
+    state.renderDeferred = true
+    return
+  }
+  state.renderDeferred = false
+  const regions = ensureAppRegions(root)
+  const activeElement = document.activeElement
+  const activeInsideRoot = Boolean(activeElement && root.contains(activeElement))
+  const activeId = activeInsideRoot && activeElement.id ? activeElement.id : null
+  let selectionStart = null
+  let selectionEnd = null
+  if (activeElement && (activeElement.tagName === 'TEXTAREA' || activeElement.tagName === 'INPUT')) {
+    try { selectionStart = activeElement.selectionStart; selectionEnd = activeElement.selectionEnd } catch { /* ignore */ }
+  }
+  const nearBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 140
+  const scrollY = window.scrollY
+  const activeMeta = state.view === 'session' && state.index
+    ? state.index.sessions.find(session => session.id === state.activeSessionId)
+    : null
+  const activePendingKey = activeMeta && Array.isArray(activeMeta.pending)
+    ? activeMeta.pending.map(item => item.id).join(',')
+    : ''
+  if (activePendingKey && activePendingKey !== state.lastPendingKey) state.forceScrollToPending = true
+  state.lastPendingKey = activePendingKey
+  regions.topbar.replaceChildren(renderTopbar())
+  if (state.error && currentPairing()) {
+    regions.banner.replaceChildren(h('div', { class: 'banner' },
+      `${state.error} `,
+      h('button', { type: 'button', class: 'chip-btn', style: { marginLeft: '6px' }, onClick: () => { void refreshNow() } }, '重试'),
+    ))
+  } else {
+    regions.banner.replaceChildren()
+  }
+  const backgroundKey = backgroundContentKey()
+  const rebuildContent = force || backgroundKey === null || backgroundKey !== state.contentKey
+  if (rebuildContent) {
+    regions.content.replaceChildren()
+    appendChildren(regions.content, [renderContent()])
+    state.contentKey = backgroundContentKey()
+  }
+  if (state.showDeviceSheet) {
+    regions.sheet.replaceChildren()
+    appendChildren(regions.sheet, [renderDeviceSheet()])
+  } else {
+    regions.sheet.replaceChildren()
+  }
+  let composerMeta = null
+  if (currentPairing() && state.index) {
+    if (state.view === 'new') {
+      composerMeta = { id: null, running: false, pending: [] }
+    } else if (state.view === 'session' && state.activeSessionId) {
+      composerMeta = state.index.sessions.find(session => session.id === state.activeSessionId) || null
+    }
+  }
+  updateComposer(composerMeta)
+  updateSessionDynamic(composerMeta)
+  if (rebuildContent) {
+    if (state.forceScrollToPending) {
+      state.forceScrollToPending = false
+      state.forceScrollBottom = false
+      const target = document.getElementById('pending-list')
+      if (target) target.scrollIntoView({ block: 'center' })
+    } else if (state.forceScrollBottom) {
+      state.forceScrollBottom = false
+      window.scrollTo(0, document.documentElement.scrollHeight)
+    } else if (state.view === 'session' && nearBottom) {
+      window.scrollTo(0, document.documentElement.scrollHeight)
+    } else {
+      window.scrollTo(0, scrollY)
+    }
+  }
+  if (activeId && rebuildContent) {
+    const element = document.getElementById(activeId)
+    if (element && typeof element.focus === 'function') {
+      try {
+        element.focus({ preventScroll: true })
+        if (selectionStart !== null && typeof element.setSelectionRange === 'function') {
+          element.setSelectionRange(selectionStart, selectionEnd ?? selectionStart)
+        }
+      } catch { /* ignore */ }
+    }
+  }
+  if (state.forceFocusComposer) {
+    state.forceFocusComposer = false
+    const textarea = document.getElementById('composer-text')
+    if (textarea) textarea.focus()
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Boot                                                                */
+/* ------------------------------------------------------------------ */
+
+async function boot() {
+  state.pairings = loadPairings()
+  const savedActive = localStorage.getItem(API_STORAGE_ACTIVE)
+  if (savedActive && state.pairings.some(item => item.id === savedActive)) state.activeId = savedActive
+  else if (state.pairings.length > 0) state.activeId = state.pairings[0].id
+  else state.activeId = null
+
+  await adoptFromLocationHash()
+  render()
+  if (currentPairing()) void poll()
+  if (pollTimer) clearTimeout(pollTimer)
+  setInterval(() => {
+    if (document.visibilityState === 'hidden') return
+    if (currentPairing()) void poll()
+  }, 2000)
+  document.addEventListener('focusout', () => {
+    setTimeout(() => {
+      if (state.renderDeferred && !isEditableElement(document.activeElement)) render()
+    }, 60)
+  })
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && currentPairing()) void poll()
+  })
+  window.addEventListener('online', () => { if (currentPairing()) void poll() })
+  window.addEventListener('hashchange', () => {
+    if (location.hash.startsWith('#pair=')) void adoptFromLocationHash()
+  })
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && state.showDeviceSheet) {
+      state.showDeviceSheet = false
+      render()
+    }
+  })
+  if (location.hostname !== 'appassets.local' && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+    try { void navigator.serviceWorker.register('./sw.js') } catch { /* optional */ }
+  }
+}
+
+boot().catch((error) => {
+  const root = document.getElementById('app')
+  if (root) root.replaceChildren(h('div', { class: 'banner' }, `启动失败：${error.message || error}`))
+})
