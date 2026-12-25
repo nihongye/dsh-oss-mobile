@@ -11,9 +11,10 @@ A DSH Web Host bundle plus a phone PWA that connect a computer running DSH to a 
 
 ## Usage
 
-1. Install this directory as a DSH bundle (Plugins → Add plugin, or `plugin_manager` `install_bundle` with the package directory).
-2. Open **Settings → OSS 手机桥**, fill in the credential file (a text file containing RAM AccessKeyId, AccessKeySecret, RoleArn, bucket and endpoint, or a JSON file with those fields), RoleArn, Bucket, Region and Prefix. Leave Endpoint empty to derive `oss-<region>.aliyuncs.com`.
-3. Press **Save and apply**, then **Test connection**. The CORS step requires a bucket CORS rule that allows the PWA origin (or `*`), `GET`/`PUT`/`DELETE`, request headers, and exposes `ETag`.
+1. Provision Aliyun. The easiest path is `scripts/aliyun-oneclick.sh` from the repository in Aliyun Cloud Shell; it creates the RAM user/role/policies, AccessKey, private Bucket and CORS, and prints a JSON credential block.
+2. Install this directory as a DSH bundle (Plugins → Add plugin, or `plugin_manager` `install_bundle` with the package directory).
+3. Open **Settings → OSS 手机桥**, paste the Cloud Shell JSON into **一键凭证 JSON**, and press **Save and apply**. The plugin writes it to `$DSH_HOME/dsh-oss-mobile/credential.json` (mode `0600`) and fills in RoleArn/Bucket/Region/Endpoint/Prefix. Manual entry is still possible: fill in the credential file path (text or JSON), RoleArn, Bucket, Region and Prefix; leave Endpoint empty to derive `oss-<region>.aliyuncs.com`.
+4. Press **Test connection**. The CORS step requires a bucket CORS rule that allows the PWA origin (or `*`), `GET`/`PUT`/`DELETE`, request headers, and exposes `ETag`.
 4. On the computer, serve the phone page:
 
    ```sh
@@ -43,6 +44,7 @@ A DSH Web Host bundle plus a phone PWA that connect a computer running DSH to a 
 - `client.js` — DSH Web Client plugin: settings page and local pending-UI settlement.
 - `pwa/bin.mjs` — LAN static server (`dsh-oss-mobile` bin).
 - `pwa/public/` — phone PWA (no build step).
+- `../scripts/aliyun-oneclick.sh` — Cloud Shell one-shot provisioner (RAM role/policies + AccessKey + bucket + CORS).
 - `vendor/`, `pwa/public/vendor/` — Apache-2.0 `qrcode-generator`, `jsQR`, and MIT `@noble/ciphers` / `@noble/hashes` fallback implementations; licenses are kept beside them.
 
 ## Limitations

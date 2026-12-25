@@ -12,7 +12,7 @@ This is a sanitized technical verification summary. It intentionally omits local
 
 ## Verified behavior
 
-1. **Unit tests**: 20 tests pass via `npm test`, covering:
+1. **Unit tests**: 22 tests pass via `npm test`, covering:
    - AES-256-GCM JSON/binary envelopes and AAD binding;
    - event-ordered timeline and aggregate process cards without leaking raw reasoning, tool arguments or tool results;
    - text/JSON credential file parsing with dummy fixture data;
@@ -22,7 +22,10 @@ This is a sanitized technical verification summary. It intentionally omits local
    - command dispatch and settings-client pending-UI settlement;
    - Assistant narration accompanying tool calls is preserved without leaking reasoning/tool arguments;
    - Workspace registry order, membership, archived and pinned identities are projected for phone grouping;
-   - cumulative token usage buckets and cache-hit percentage match DSH Web (including assistant attempts and retry replacement).
+   - cumulative token usage buckets and cache-hit percentage match DSH Web (including assistant attempts and retry replacement);
+   - pasted one-click credential JSON is accepted, normalized, stored as a mode-0600 file, and backfills RoleArn/Bucket/Region/Endpoint/Prefix.
+
+   The Cloud Shell provisioner `scripts/aliyun-oneclick.sh` was syntax-checked, dry-run tested, and its full flow exercised with mocked `aliyun`/`oss2` commands (RAM user/role/policy/role-key creation, temporary OSS policy attach/detach, Bucket/CORS path, JSON output). Live RAM provisioning was not run against the test account because the existing runtime RAM user intentionally lacks RAM administrator permissions.
 
 2. **Aliyun STS + OSS protocol**:
    - STS AssumeRole with a private bucket; bootstrap object public-read and all other objects private;
@@ -37,6 +40,8 @@ This is a sanitized technical verification summary. It intentionally omits local
    - new-session creation from the phone;
    - approval and question cards answered from the phone, with local pending UI settlement;
    - session list grouped by Workspace in the desktop registry order, with ungrouped sessions last, archived sessions hidden, and collapsible group headers;
+   - sticky topbar and a compact session header remain pinned while scrolling;
+   - model and permission controls live in the composer as touch pills that open option sheets (matching the desktop composer tool row), with no stale controls left in the session panel;
    - cumulative token usage and cache-hit rate displayed in session cards and the session header, matching the desktop UsagePill aggregate;
    - queued message display with `立即发送`; steering moves the item into the already-steering group;
    - live phase display (`thinking`, generating, preparing tool, executing tool) with tool names only;

@@ -90,27 +90,26 @@ function looksLikeAccessKey(text) {
  * RAM AccessKeyId, AccessKeySecret, RoleArn, bucket, endpoint (one per line),
  * or a JSON object with the same fields.
  */
-export function parseCredentialFile(file) {
-  if (!file) throw new Error('尚未配置凭据文件路径')
-  let text
-  try {
-    text = fs.readFileSync(file, 'utf8')
-  } catch (error) {
-    throw new Error(`无法读取凭据文件 ${file}: ${error.message}`)
-  }
+export function parseCredentialText(text) {
   const result = {}
-  const trimmed = text.trim()
+  const trimmed = String(text || '').trim()
+  let json = null
   if (trimmed.startsWith('{')) {
-    let json
     try { json = JSON.parse(trimmed) } catch (error) { throw new Error(`凭据文件 JSON 解析失败: ${error.message}`) }
+  } else if (trimmed.includes('{') && trimmed.includes('}')) {
+    // One-click script output may include status lines around the final JSON.
+    try { json = JSON.parse(trimmed.slice(trimmed.indexOf('{'), trimmed.lastIndexOf('}') + 1)) } catch { json = null }
+  }
+  if (json && typeof json === 'object' && !Array.isArray(json)) {
     result.accessKeyId = json.accessKeyId || json.AccessKeyId || json.ak
     result.accessKeySecret = json.accessKeySecret || json.AccessKeySecret || json.sk
     result.roleArn = json.roleArn || json.RoleArn || json.role
     result.bucket = json.bucket || json.Bucket
     result.endpoint = json.endpoint || json.Endpoint
     result.region = json.region || json.Region
+    result.prefix = json.prefix || json.Prefix
   } else {
-    const lines = text.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'))
+    const lines = trimmed.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'))
     const ak = lines.find(line => /^LTAI[A-Za-z0-9]+$/.test(line)) || (lines[0] && looksLikeAccessKey(lines[0]) ? lines[0] : undefined)
     const sk = lines.find(line => line !== ak && !line.startsWith('acs:') && !line.includes('.aliyuncs.com') && !line.startsWith('oss-') && line.length >= 16)
     result.accessKeyId = ak
@@ -129,6 +128,22 @@ export function parseCredentialFile(file) {
   if (!result.accessKeyId) throw new Error('凭据文件中未找到 AccessKeyId')
   if (!result.accessKeySecret) throw new Error('凭据文件中未找到 AccessKeySecret')
   return result
+}
+
+/**
+ * Parse the textual credential file used in this deployment:
+ * RAM AccessKeyId, AccessKeySecret, RoleArn, bucket, endpoint (one per line),
+ * or a JSON object with the same fields (including prefix for one-click output).
+ */
+export function parseCredentialFile(file) {
+  if (!file) throw new Error('尚未配置凭据文件路径')
+  let text
+  try {
+    text = fs.readFileSync(file, 'utf8')
+  } catch (error) {
+    throw new Error(`无法读取凭据文件 ${file}: ${error.message}`)
+  }
+  return parseCredentialText(text)
 }
 
 export function regionFromEndpoint(endpoint) {

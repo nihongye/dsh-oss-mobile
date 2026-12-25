@@ -41,7 +41,7 @@
 [hidden] { display: none !important; }
 
 html {
-  scroll-padding-bottom: 190px;
+  scroll-padding-bottom: 240px;
 }
 
 html, body {
@@ -63,7 +63,7 @@ button { -webkit-tap-highlight-color: transparent; }
   width: 100%;
   max-width: 820px;
   margin: 0 auto;
-  padding: 0 12px calc(190px + env(safe-area-inset-bottom, 0px));
+  padding: 0 12px calc(240px + env(safe-area-inset-bottom, 0px));
   min-height: 100vh;
 }
 
@@ -73,15 +73,20 @@ button { -webkit-tap-highlight-color: transparent; }
   color: var(--muted);
 }
 
-.topbar {
+#topbar-root {
   position: sticky;
   top: 0;
   z-index: 20;
+  background: var(--bg);
+  padding-bottom: 6px;
+}
+.topbar {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 10px 2px;
-  margin-bottom: 6px;
+  margin-bottom: 0;
   background: var(--bg);
   border-bottom: 1px solid var(--border);
 }
@@ -277,23 +282,27 @@ textarea { resize: vertical; line-height: 1.5; }
 /* Session view */
 .session-head-sticky {
   position: sticky;
-  top: 61px;
+  top: var(--topbar-height, 61px);
   z-index: 15;
   background: var(--bg);
   padding: 6px 0 8px;
   border-bottom: 1px solid var(--border);
   margin-bottom: 2px;
 }
+.session-head-sticky .s-head-row { display: flex; align-items: flex-start; gap: 6px; }
 .session-head-sticky .back {
   border: none;
   background: transparent;
   color: var(--brand);
-  font-size: 14px;
-  padding: 8px 0;
-  min-height: 40px;
+  font-size: 24px;
+  line-height: 1.1;
+  padding: 0 8px;
+  min-height: 36px;
+  min-width: 36px;
+  flex: none;
   cursor: pointer;
 }
-.session-head-sticky .s-name { font-size: 16px; font-weight: 700; line-height: 1.35; word-break: break-word; }
+.session-head-sticky .s-name { flex: 1; min-width: 0; font-size: 16px; font-weight: 700; line-height: 1.35; word-break: break-word; padding-top: 2px; }
 .session-panel { padding: 10px 0 4px; }
 .session-panel .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
 .control-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
@@ -572,6 +581,24 @@ textarea { resize: vertical; line-height: 1.5; }
   font-size: 16px;
 }
 .composer-box textarea:focus { border: none; }
+.composer-picks { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.composer-pick {
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 4px 10px;
+  min-height: 32px;
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-pick:active { border-color: var(--brand); }
 .composer-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .composer-row .spacer { flex: 1; }
 .composer-attach {
@@ -662,6 +689,36 @@ textarea { resize: vertical; line-height: 1.5; }
 .pair-add textarea { min-height: 70px; }
 .pair-add .file-label { display: inline-flex; }
 
+.picker-body { display: flex; flex-direction: column; gap: 6px; }
+.picker-group-title { font-size: 11.5px; font-weight: 600; color: var(--muted); margin: 8px 2px 2px; }
+.picker-list { display: flex; flex-direction: column; gap: 6px; }
+.picker-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.picker-option.selected {
+  border-color: var(--brand);
+  background: color-mix(in srgb, var(--brand) 8%, var(--panel));
+}
+.picker-check { width: 16px; flex: none; color: var(--brand); font-weight: 700; }
+.picker-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.picker-name { font-weight: 600; overflow-wrap: anywhere; }
+.picker-desc { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.picker-section-title { font-size: 12px; font-weight: 600; color: var(--muted); margin: 12px 2px 2px; }
+.picker-empty { padding: 10px 2px; color: var(--muted); font-size: 13px; }
+
 /* Toasts */
 .toasts {
   position: fixed;
@@ -693,7 +750,7 @@ textarea { resize: vertical; line-height: 1.5; }
 
 @media (min-width: 700px) {
   .app { padding-left: 20px; padding-right: 20px; }
-  .session-head-sticky { top: 61px; }
+  .session-head-sticky { top: var(--topbar-height, 61px); }
 }
 
 /* Assistant Markdown */

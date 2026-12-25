@@ -7,17 +7,33 @@ The repository also contains an optional Android WebView wrapper that bundles th
 ## Repository layout
 
 - [`dsh-oss-mobile/`](dsh-oss-mobile/) — DSH Host plugin, Web settings page, phone PWA, PWA server and unit tests. This is also a loadable DSH bundle (`dsh-oss-mobile`).
+- [`scripts/aliyun-oneclick.sh`](scripts/aliyun-oneclick.sh) — one-command Cloud Shell provisioner for the RAM role, AccessKey, bucket and CORS.
 - [`android/`](android/) — optional Android shell. `build.sh` copies the PWA into the APK at build time and produces a standalone app.
 - [`VERIFICATION.md`](VERIFICATION.md) — verification summary.
 - [`LICENSE`](LICENSE) — MIT.
 
 ## Quick start
 
-### Host plugin and PWA
+### 1. Provision Aliyun (one command in Cloud Shell)
+
+The fine-grained RAM setup (RAM user + role + trust policy + scoped OSS policy + AccessKey + Bucket + CORS) is automated by `scripts/aliyun-oneclick.sh`. The recommended path uses Aliyun Cloud Shell, whose login already has account credentials; no admin AccessKey needs to be pasted into DSH.
+
+1. Log in to the Aliyun console and open **Cloud Shell**.
+2. Download and run the script:
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/nihongye/dsh-oss-mobile/main/scripts/aliyun-oneclick.sh -o /tmp/aliyun-oneclick.sh
+   bash /tmp/aliyun-oneclick.sh
+   ```
+
+   Press Enter to accept the defaults (region `cn-shanghai`, auto-generated bucket, prefix `dsh-oss-mobile`, CORS origin `*`), or pass flags such as `--region cn-shanghai --bucket my-bucket --yes`. The script creates/updates only its own RAM user/role/policies, a private Bucket, and CORS, and prints a JSON credential block once.
+3. Copy that JSON and keep it private — it contains `AccessKeySecret`.
+
+### 2. Install the DSH bundle and import the credentials
 
 1. Install `dsh-oss-mobile/` as a DSH bundle (Plugins → Add plugin, or use the plugin manager with the package directory).
-2. Open **Settings → OSS 手机桥** in DSH. Configure a credential file containing RAM AccessKeyId/AccessKeySecret, RoleArn, bucket and endpoint, then set the region and prefix. The endpoint can be left empty to derive `oss-<region>.aliyuncs.com`.
-3. Save and run the connection test. The bucket needs a CORS rule allowing the PWA origin (or `*`), GET/PUT/DELETE, request headers, and exposing `ETag`.
+2. Open **Settings → OSS 手机桥 → 一键凭证 JSON**, paste the JSON from Cloud Shell, and click **保存并生效**. The plugin stores it as `~/.dsh/dsh-oss-mobile/credential.json` (mode `0600`) and fills in RoleArn/Bucket/Region/Endpoint/Prefix automatically.
+3. Run **Test connection**. All five steps should pass (credentials → STS → List → read/write/delete → CORS).
 4. Start the phone PWA server on the computer:
 
    ```sh
@@ -28,6 +44,8 @@ The repository also contains an optional Android WebView wrapper that bundles th
 
    Add `--tls-cert cert.pem --tls-key key.pem` for HTTPS. Plain LAN HTTP works for QR-photo pairing and uses the bundled pure-JS crypto fallback; HTTPS or localhost is needed for live camera scanning and Service Worker installation.
 5. On the phone, open `http://<LAN-IP>:4173/` (or the HTTPS URL), pair by QR code, QR image or pasted pairing link, and select the computer.
+
+If you prefer to provide credentials manually, the wizard still accepts a credential file path and RoleArn/Bucket/Region/Endpoint/Prefix fields.
 
 The phone can browse sessions grouped by DSH Workspaces (matching the default desktop sidebar grouping and order), see cumulative token usage/cache-hit statistics, collapse groups, follow the live timeline including Assistant narration, answer approvals/questions, change model/permission mode, upload files, use `/` commands, view queued messages, and preview or download presented artifacts (images, text/Markdown/Code, and sandboxed HTML). See [`dsh-oss-mobile/README.md`](dsh-oss-mobile/README.md) for the full protocol and limitation list.
 

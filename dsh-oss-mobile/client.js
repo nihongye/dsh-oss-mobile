@@ -25,6 +25,9 @@ window.__ModuleLoader__.load({
       never: 'Never',
       config: 'OSS configuration',
       credentialFile: 'Credential file',
+      oneClickCredential: 'One-click credential JSON',
+      oneClickHint: 'Recommended: run scripts/aliyun-oneclick.sh in Aliyun Cloud Shell, paste its JSON output here, then click Save and apply. The JSON is stored in a private credential file and RoleArn/Bucket/Region/Endpoint/Prefix are filled automatically.',
+      oneClickPlaceholder: '{ "accessKeyId": "...", "accessKeySecret": "...", "roleArn": "...", "bucket": "...", "endpoint": "...", "region": "cn-shanghai", "prefix": "dsh-oss-mobile" }',
       credentialHint: 'Text file with RAM AccessKeyId, AccessKeySecret, RoleArn, bucket and endpoint (or a JSON file).',
       roleArn: 'RoleArn',
       bucket: 'Bucket',
@@ -83,6 +86,9 @@ window.__ModuleLoader__.load({
       never: '从未',
       config: 'OSS 配置向导',
       credentialFile: '凭据文件路径',
+      oneClickCredential: '一键凭证 JSON',
+      oneClickHint: '推荐：在阿里云 Cloud Shell 运行 scripts/aliyun-oneclick.sh，把输出的 JSON 粘贴到这里，再点“保存并生效”。JSON 会自动写入私有凭据文件，并回填 RoleArn / Bucket / Region / Endpoint / Prefix。',
+      oneClickPlaceholder: '{ "accessKeyId": "...", "accessKeySecret": "...", "roleArn": "...", "bucket": "...", "endpoint": "...", "region": "cn-shanghai", "prefix": "dsh-oss-mobile" }',
       credentialHint: '文本文件依次包含 RAM AccessKeyId、AccessKeySecret、RoleArn、Bucket、Endpoint（也支持 JSON）。',
       roleArn: 'RoleArn',
       bucket: 'Bucket',
@@ -198,8 +204,8 @@ window.__ModuleLoader__.load({
       statusValue: { fontSize: '12.5px' },
     }
 
-    function Field({ label, hint, id, children }) {
-      return h('div', { style: S.field },
+    function Field({ label, hint, id, children, style }) {
+      return h('div', { style: { ...S.field, ...(style || {}) } },
         h('label', { style: S.label, htmlFor: id }, label),
         children,
         hint ? h('div', { style: S.hint }, hint) : null,
@@ -298,6 +304,15 @@ window.__ModuleLoader__.load({
       return h('div', { style: S.card },
         h('h2', { style: S.cardTitle }, tr(t, 'config')),
         h('div', { style: S.grid },
+          h(Field, {
+            id: 'oss-input-credentialJson', label: tr(t, 'oneClickCredential'), hint: tr(t, 'oneClickHint'),
+            style: { gridColumn: '1 / -1' },
+          }, h('textarea', {
+            id: 'oss-input-credentialJson',
+            style: { ...S.input, minHeight: '92px', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', resize: 'vertical' },
+            value: form.credentialJson ?? '', onChange: update('credentialJson'),
+            placeholder: tr(t, 'oneClickPlaceholder'), spellCheck: false, autoComplete: 'off',
+          })),
           h(Field, { id: 'oss-input-credentialFile', label: tr(t, 'credentialFile'), hint: tr(t, 'credentialHint') }, input('credentialFile')),
           h(Field, { id: 'oss-input-roleArn', label: tr(t, 'roleArn') }, input('roleArn')),
           h(Field, { id: 'oss-input-bucket', label: tr(t, 'bucket') }, input('bucket')),
@@ -339,6 +354,7 @@ window.__ModuleLoader__.load({
         setStatus(next)
         if (updateForm) {
           setForm(prev => ({
+            credentialJson: '',
             credentialFile: next.form?.credentialFile ?? prev.credentialFile ?? '',
             roleArn: next.form?.roleArn ?? prev.roleArn ?? '',
             bucket: next.form?.bucket ?? prev.bucket ?? '',

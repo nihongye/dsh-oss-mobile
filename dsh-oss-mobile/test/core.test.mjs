@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { encryptJson, decryptJson, encryptBinary, decryptBinary, randomBytes } from '../lib/crypto.js'
 import { buildTimeline, tokenUsageFromEvents, summarizeEvents } from '../lib/timeline.js'
-import { parseCredentialFile, resolveSettings } from '../lib/credential.js'
+import { parseCredentialFile, parseCredentialText, resolveSettings } from '../lib/credential.js'
 import { Bridge } from '../lib/bridge.js'
 
 test('AES-256-GCM JSON and binary envelopes round-trip and bind AAD', () => {
@@ -144,6 +144,71 @@ test('workspace grouping exposes registry order, membership, archived and pinned
   assert.deepEqual(state.workspaces[1].sessionIds, ['s1', 'sX'])
   assert.deepEqual(state.archivedSessionIds, ['s9'])
   assert.deepEqual(state.pinnedSessionIds, ['s2'])
+})
+
+test('credential JSON paste accepts one-click script output and prefix', () => {
+  const parsed = parseCredentialText([
+    'created dshossrole',
+    '===== DSH OSS MOBILE CREDENTIAL JSON =====',
+    JSON.stringify({
+      accessKeyId: 'LTAIEXAMPLE1234567890',
+      accessKeySecret: 'example-secret-value-1234567890',
+      roleArn: 'acs:ram::1234567890123456:role/dshossrole',
+      bucket: 'oss-example-bucket',
+      endpoint: 'oss-cn-shanghai.aliyuncs.com',
+      region: 'cn-shanghai',
+      prefix: 'custom-prefix',
+    }),
+    '===== END =====',
+  ].join('\n'))
+  assert.equal(parsed.accessKeyId, 'LTAIEXAMPLE1234567890')
+  assert.equal(parsed.roleArn, 'acs:ram::1234567890123456:role/dshossrole')
+  assert.equal(parsed.bucket, 'oss-example-bucket')
+  assert.equal(parsed.region, 'cn-shanghai')
+  assert.equal(parsed.prefix, 'custom-prefix')
+})
+
+test('pasted one-click JSON becomes a private credential file and backfills config', async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const previousHome = process.env.DSH_HOME
+  const home = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'dsh-oss-import-'))
+  process.env.DSH_HOME = home
+  try {
+    const state = {
+      deviceId: 'abcdef123456', deviceName: 'host',
+      pairingKey: randomBytes(32).toString('base64url'), config: {},
+    }
+    const bridge = new Bridge({ logger: { warn() {} } }, {}, state)
+    bridge.restartRuntime = async () => {}
+    bridge.status = () => ({ ok: true })
+    await bridge.updateConfig({
+      credentialJson: JSON.stringify({
+        accessKeyId: 'LTAIEXAMPLE1234567890',
+        accessKeySecret: 'example-secret-value-1234567890',
+        roleArn: 'acs:ram::1234567890123456:role/dshossrole',
+        bucket: 'oss-example-bucket',
+        endpoint: 'oss-cn-shanghai.aliyuncs.com',
+        region: 'cn-shanghai',
+        prefix: 'custom-prefix',
+      }),
+    })
+    const file = path.join(home, 'dsh-oss-mobile', 'credential.json')
+    const stored = JSON.parse(fs.readFileSync(file, 'utf8'))
+    assert.equal(stored.accessKeyId, 'LTAIEXAMPLE1234567890')
+    assert.equal(stored.roleArn, 'acs:ram::1234567890123456:role/dshossrole')
+    assert.equal(stored.prefix, 'custom-prefix')
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600)
+    assert.equal(bridge.state.config.credentialFile, file)
+    assert.equal(bridge.state.config.roleArn, 'acs:ram::1234567890123456:role/dshossrole')
+    assert.equal(bridge.state.config.bucket, 'oss-example-bucket')
+    assert.equal(bridge.state.config.prefix, 'custom-prefix')
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    await fs.promises.rm(home, { recursive: true, force: true })
+  }
 })
 
 test('approval race: phone answer wins, pushes one resolution, and deletes pending state', async () => {

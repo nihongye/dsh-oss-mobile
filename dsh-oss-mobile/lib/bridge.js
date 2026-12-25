@@ -13,7 +13,7 @@ import {
 import { assumeRole, OssClient } from './oss.js'
 import { buildTimeline, fallbackTitle, normalizeTokenUsage, summarizeEvents } from './timeline.js'
 import {
-  resolveSettings, saveConfigPatch, rotatePairingKey, updateDeviceName, dataDir,
+  parseCredentialText, resolveSettings, saveConfigPatch, rotatePairingKey, updateDeviceName, dataDir,
 } from './credential.js'
 import { baseName, defaultPwaUrl, guessMime, lanAddresses } from './util.js'
 import { makeQrSvg } from './qr.js'
@@ -481,6 +481,33 @@ export class Bridge {
     const configPatch = {}
     for (const key of ['credentialFile', 'roleArn', 'bucket', 'region', 'endpoint', 'prefix', 'pwaUrl']) {
       if (key in patch) configPatch[key] = typeof patch[key] === 'string' ? patch[key].trim() : ''
+    }
+    if (typeof patch.credentialJson === 'string' && patch.credentialJson.trim() !== '') {
+      // One-click Cloud Shell setup: store the pasted JSON in a private file
+      // and backfill the wizard fields from it.
+      const parsed = parseCredentialText(patch.credentialJson)
+      const dir = dataDir()
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+      const file = path.join(dir, 'credential.json')
+      const stored = {
+        accessKeyId: parsed.accessKeyId,
+        accessKeySecret: parsed.accessKeySecret,
+        ...(parsed.roleArn ? { roleArn: parsed.roleArn } : {}),
+        ...(parsed.bucket ? { bucket: parsed.bucket } : {}),
+        ...(parsed.endpoint ? { endpoint: parsed.endpoint } : {}),
+        ...(parsed.region ? { region: parsed.region } : {}),
+        ...(parsed.prefix ? { prefix: parsed.prefix } : {}),
+      }
+      const tmp = `${file}.${process.pid}.tmp`
+      fs.writeFileSync(tmp, `${JSON.stringify(stored, null, 2)}\n`, { mode: 0o600 })
+      fs.renameSync(tmp, file)
+      try { fs.chmodSync(file, 0o600) } catch { /* best effort */ }
+      configPatch.credentialFile = file
+      if (parsed.roleArn) configPatch.roleArn = parsed.roleArn
+      if (parsed.bucket) configPatch.bucket = parsed.bucket
+      if (parsed.endpoint) configPatch.endpoint = parsed.endpoint
+      if (parsed.region) configPatch.region = parsed.region
+      if (parsed.prefix) configPatch.prefix = parsed.prefix
     }
     if ('pwaPort' in patch) {
       const port = Number(patch.pwaPort)

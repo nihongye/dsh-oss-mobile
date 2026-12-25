@@ -1,0 +1,371 @@
+#!/usr/bin/env bash
+# DSH OSS Mobile — Aliyun Cloud Shell one-click provisioner.
+#
+# Run this inside Aliyun Cloud Shell (recommended) or with an admin `aliyun`
+# CLI profile. It creates a least-privilege RAM user/role, an AccessKey,
+# a private OSS bucket (unless an existing bucket is supplied), and a CORS rule.
+# The AccessKey secret is printed only once at the end, inside the JSON that
+# DSH's "一键凭证 JSON" field accepts.
+set -Eeuo pipefail
+
+REGION="${OSS_REGION:-cn-shanghai}"
+BUCKET="${OSS_BUCKET:-}"
+PREFIX="${OSS_PREFIX:-dsh-oss-mobile}"
+CORS_ORIGIN="${OSS_CORS_ORIGIN:-*}"
+RAM_USER="${RAM_USER:-dshossmobile}"
+ROLE_NAME="${ROLE_NAME:-dshossrole}"
+ASSUME_POLICY_NAME="dsh-oss-mobile-assume-role"
+ROLE_POLICY_NAME="dsh-oss-mobile-role"
+YES=0
+DRY_RUN=0
+NEW_ACCESS_KEY=0
+ADDED_OSS_FULL=0
+TMP_PY=""
+OSS_OK=0
+DETACH_OK=1
+
+usage() {
+  cat <<'EOF'
+Usage: aliyun-oneclick.sh [options]
+
+Provision DSH OSS Mobile in Aliyun Cloud Shell. With no --yes the script
+prompts for Region, Bucket (blank = auto-generated), Prefix, and CORS origin.
+
+Options:
+  --region <region>         OSS region (default: cn-shanghai)
+  --bucket <name>           Existing bucket to reuse; omit to auto-create one
+  --prefix <prefix>         OSS object prefix (default: dsh-oss-mobile)
+  --cors-origin <origin>    Allowed CORS origin(s), comma-separated (default: *)
+  --ram-user <name>         RAM user to create (default: dshossmobile)
+  --role-name <name>        RAM role to create (default: dshossrole)
+  --new-access-key          Create another AccessKey when the RAM user already has one
+  --yes, -y                 Non-interactive; accept the defaults/options above
+  --dry-run                 Validate and print the plan without calling Aliyun
+  --help, -h                Show this help
+
+Notes:
+  * Run only once per account unless you deliberately want another key. The
+    script updates its own role/trust/policy objects and configures CORS, but
+    it never removes other RAM policies/users or other OSS objects.
+  * The generated AccessKey has sts:AssumeRole plus (during this run only)
+    AliyunOSSFullAccess so the script can create the bucket and CORS rule.
+    The temporary managed policy is detached before the script exits.
+  * The printed JSON contains AccessKeySecret. Import it into DSH and do not
+    paste it into chats, logs, or public repositories.
+EOF
+}
+
+die() { echo "error: $*" >&2; exit 1; }
+say() { echo "[dsh-oss] $*"; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --region) REGION="${2:?--region needs a value}"; shift 2 ;;
+    --bucket) BUCKET="${2:?--bucket needs a value}"; shift 2 ;;
+    --prefix) PREFIX="${2:?--prefix needs a value}"; shift 2 ;;
+    --cors-origin) CORS_ORIGIN="${2:?--cors-origin needs a value}"; shift 2 ;;
+    --ram-user) RAM_USER="${2:?--ram-user needs a value}"; shift 2 ;;
+    --role-name) ROLE_NAME="${2:?--role-name needs a value}"; shift 2 ;;
+    --new-access-key) NEW_ACCESS_KEY=1; shift ;;
+    --yes|-y) YES=1; shift ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    --help|-h) usage; exit 0 ;;
+    *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+ask() {
+  local label="$1" default="$2" answer=""
+  if [ -t 0 ]; then
+    read -r -p "$label [$default]: " answer || true
+  elif [ -r /dev/tty ]; then
+    read -r -p "$label [$default]: " answer < /dev/tty || true
+  else
+    return 1
+  fi
+  if [ -n "$answer" ]; then printf '%s' "$answer"; else printf '%s' "$default"; fi
+}
+
+cleanup() {
+  if [ "${ADDED_OSS_FULL:-0}" = "1" ]; then
+    if aliyun ram DetachPolicyFromUser --PolicyName AliyunOSSFullAccess --PolicyType System --UserName "$RAM_USER" >/dev/null 2>&1; then
+      ADDED_OSS_FULL=0
+    else
+      echo "[dsh-oss] warning: could not detach temporary AliyunOSSFullAccess from $RAM_USER; detach it in RAM console." >&2
+    fi
+  fi
+  if [ -n "${TMP_PY:-}" ] && [ -d "$TMP_PY" ]; then rm -rf "$TMP_PY" 2>/dev/null || true; fi
+}
+trap cleanup EXIT
+
+if [ "$DRY_RUN" -eq 0 ] && [ "$YES" -eq 0 ]; then
+  if [ -t 0 ] || [ -r /dev/tty ]; then
+    REGION="$(ask 'Region' "$REGION")"
+    BUCKET="$(ask 'Bucket (blank = auto-generate)' "$BUCKET")"
+    PREFIX="$(ask 'Prefix' "$PREFIX")"
+    CORS_ORIGIN="$(ask 'CORS origin (or comma-separated origins)' "$CORS_ORIGIN")"
+  else
+    die "no interactive terminal; re-run with --yes and any desired --region/--bucket/--prefix flags"
+  fi
+fi
+
+# Normalize and validate inputs.
+REGION="$(printf '%s' "$REGION" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+[[ "$REGION" =~ ^[a-z0-9-]+$ ]] || die "invalid region: $REGION"
+PREFIX="$(printf '%s' "$PREFIX" | sed 's#^/*##; s#/*$##')"
+[ -n "$PREFIX" ] || PREFIX="dsh-oss-mobile"
+[[ "$PREFIX" =~ ^[A-Za-z0-9._/-]+$ ]] || die "invalid prefix: $PREFIX"
+case "$PREFIX" in *..*|*'//'*) die "invalid prefix: $PREFIX" ;; esac
+[[ "$RAM_USER" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die "invalid RAM user name"
+[[ "$ROLE_NAME" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die "invalid RAM role name"
+BUCKET="$(printf '%s' "$BUCKET" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+BUCKET_GENERATED=0
+if [ -z "$BUCKET" ]; then
+  BUCKET="dsh-oss-$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
+  BUCKET_GENERATED=1
+fi
+[[ "$BUCKET" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]] || die "invalid OSS bucket name: $BUCKET"
+CORS_ORIGIN="$(python3 - "$CORS_ORIGIN" <<'PY'
+import sys
+text = sys.argv[1]
+parts = [part.strip() for part in text.split(',') if part.strip()]
+if not parts:
+    parts = ['*']
+for part in parts:
+    if any(ch in part for ch in '\r\n'):
+        raise SystemExit('invalid CORS origin')
+print(','.join(parts))
+PY
+)" || die "invalid CORS origin"
+
+ENDPOINT="oss-${REGION}.aliyuncs.com"
+say "Region: $REGION"
+say "Endpoint: $ENDPOINT"
+say "Bucket: $BUCKET$([ "$BUCKET_GENERATED" = "1" ] && printf ' (auto-generated)')"
+say "Prefix: $PREFIX"
+say "CORS origin(s): $CORS_ORIGIN"
+say "RAM user: $RAM_USER"
+say "RAM role: $ROLE_NAME"
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  say "dry-run: no Aliyun resources were changed."
+  exit 0
+fi
+
+command -v python3 >/dev/null 2>&1 || die "python3 is required (Cloud Shell includes it)"
+command -v aliyun >/dev/null 2>&1 || die "aliyun CLI is required; run this in Aliyun Cloud Shell or configure an admin aliyun profile"
+if ! python3 -m pip --version >/dev/null 2>&1; then
+  die "python3 pip is required to install oss2 for Bucket/CORS setup"
+fi
+
+if [ "$YES" -eq 0 ]; then
+  confirm="$(ask 'Create/update these resources now? (Y/n)' 'Y')"
+  case "$confirm" in y|Y|yes|YES) ;; *) say "cancelled"; exit 0 ;; esac
+fi
+
+say "checking Aliyun identity..."
+IDENTITY="$(aliyun sts GetCallerIdentity)" || die "aliyun sts GetCallerIdentity failed; log in to Cloud Shell / check CLI credentials"
+ACCOUNT_ID="$(printf '%s' "$IDENTITY" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("AccountId",""))')"
+[ -n "$ACCOUNT_ID" ] || die "could not read AccountId from GetCallerIdentity"
+ROLE_ARN="acs:ram::${ACCOUNT_ID}:role/${ROLE_NAME}"
+
+USER_EXISTS=0
+if aliyun ram GetUser --UserName "$RAM_USER" >/dev/null 2>&1; then USER_EXISTS=1; fi
+ROLE_EXISTS=0
+if aliyun ram GetRole --RoleName "$ROLE_NAME" >/dev/null 2>&1; then ROLE_EXISTS=1; fi
+
+KEY_COUNT=0
+if [ "$USER_EXISTS" -eq 1 ]; then
+  KEYS_JSON="$(aliyun ram ListAccessKeys --UserName "$RAM_USER")" || die "could not list AccessKeys for $RAM_USER"
+  KEY_COUNT="$(printf '%s' "$KEYS_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); k=(d.get("AccessKeys") or {}).get("AccessKey") or []; print(len(k))')"
+fi
+if [ "$USER_EXISTS" -eq 1 ] && [ "$KEY_COUNT" -gt 0 ] && [ "$NEW_ACCESS_KEY" -eq 0 ]; then
+  die "RAM user $RAM_USER already has AccessKey(s). Delete the old key in RAM console, or re-run with --new-access-key to create another (max 2 per user)."
+fi
+if [ "$NEW_ACCESS_KEY" -eq 1 ] && [ "$KEY_COUNT" -ge 2 ]; then
+  die "RAM user $RAM_USER already has the maximum of 2 AccessKeys; delete one in RAM console first."
+fi
+
+TRUST_DOC="$(python3 - "$ACCOUNT_ID" "$RAM_USER" <<'PY'
+import json, sys
+account, user = sys.argv[1], sys.argv[2]
+print(json.dumps({
+    "Version": "1",
+    "Statement": [{
+        "Effect": "Allow",
+        "Action": "sts:AssumeRole",
+        "Principal": {"RAM": [f"acs:ram::{account}:user/{user}"]},
+    }],
+}, separators=(',', ':')))
+PY
+)"
+ASSUME_DOC="$(python3 - "$ACCOUNT_ID" "$ROLE_NAME" <<'PY'
+import json, sys
+account, role = sys.argv[1], sys.argv[2]
+print(json.dumps({
+    "Version": "1",
+    "Statement": [{
+        "Effect": "Allow",
+        "Action": "sts:AssumeRole",
+        "Resource": f"acs:ram::{account}:role/{role}",
+    }],
+}, separators=(',', ':')))
+PY
+)"
+ROLE_DOC="$(python3 - "$BUCKET" "$PREFIX" <<'PY'
+import json, sys
+bucket, prefix = sys.argv[1], sys.argv[2]
+print(json.dumps({
+    "Version": "1",
+    "Statement": [{
+        "Effect": "Allow",
+        "Action": [
+            "oss:ListObjects",
+            "oss:GetBucketCors",
+            "oss:GetObject",
+            "oss:PutObject",
+            "oss:DeleteObject",
+            "oss:GetObjectAcl",
+            "oss:PutObjectAcl",
+        ],
+        "Resource": [
+            f"acs:oss:*:*:{bucket}",
+            f"acs:oss:*:*:{bucket}/{prefix}/*",
+        ],
+    }],
+}, separators=(',', ':')))
+PY
+)"
+
+say "creating/updating RAM user, role and policies..."
+if [ "$USER_EXISTS" -eq 0 ]; then
+  aliyun ram CreateUser --UserName "$RAM_USER" --DisplayName "DSH OSS Mobile" >/dev/null
+else
+  say "RAM user $RAM_USER already exists; reusing it"
+fi
+if [ "$ROLE_EXISTS" -eq 0 ]; then
+  aliyun ram CreateRole --RoleName "$ROLE_NAME" --AssumeRolePolicyDocument "$TRUST_DOC" --MaxSessionDuration 3600 --Description "DSH OSS Mobile bridge role" >/dev/null
+else
+  say "RAM role $ROLE_NAME already exists; updating its trust policy"
+  aliyun ram UpdateRole --RoleName "$ROLE_NAME" --NewAssumeRolePolicyDocument "$TRUST_DOC" >/dev/null
+fi
+
+upsert_policy() {
+  local name="$1" doc="$2"
+  if aliyun ram GetPolicy --PolicyName "$name" --PolicyType Custom >/dev/null 2>&1; then
+    aliyun ram CreatePolicyVersion --PolicyName "$name" --PolicyDocument "$doc" --SetAsDefault true >/dev/null
+  else
+    aliyun ram CreatePolicy --PolicyName "$name" --PolicyDocument "$doc" --Description "DSH OSS Mobile" >/dev/null
+  fi
+}
+upsert_policy "$ASSUME_POLICY_NAME" "$ASSUME_DOC"
+upsert_policy "$ROLE_POLICY_NAME" "$ROLE_DOC"
+aliyun ram DetachPolicyFromUser --PolicyName "$ASSUME_POLICY_NAME" --PolicyType Custom --UserName "$RAM_USER" >/dev/null 2>&1 || true
+aliyun ram AttachPolicyToUser --PolicyName "$ASSUME_POLICY_NAME" --PolicyType Custom --UserName "$RAM_USER" >/dev/null
+aliyun ram DetachPolicyFromRole --PolicyName "$ROLE_POLICY_NAME" --PolicyType Custom --RoleName "$ROLE_NAME" >/dev/null 2>&1 || true
+aliyun ram AttachPolicyToRole --PolicyName "$ROLE_POLICY_NAME" --PolicyType Custom --RoleName "$ROLE_NAME" >/dev/null
+
+say "creating AccessKey..."
+KEY_JSON="$(aliyun ram CreateAccessKey --UserName "$RAM_USER")" || die "CreateAccessKey failed"
+read -r AK_ID AK_SECRET < <(printf '%s' "$KEY_JSON" | python3 -c 'import json,sys; k=json.load(sys.stdin).get("AccessKey") or {}; print(k.get("AccessKeyId","")); print(k.get("AccessKeySecret",""))' | paste -sd' ' -)
+[ -n "$AK_ID" ] && [ -n "$AK_SECRET" ] || die "could not parse the new AccessKey"
+if [ "$KEY_COUNT" -gt 0 ]; then
+  say "note: a new AccessKey was created because --new-access-key was set; old keys were left untouched"
+fi
+
+# OSS bucket/CORS setup needs bucket-level permissions. Attach the managed
+# OSSFullAccess policy only for this run, then detach it before printing the
+# credentials. Preserve it if the account already had it attached.
+HAD_OSS_FULL="$(aliyun ram ListPoliciesForUser --UserName "$RAM_USER" 2>/dev/null | python3 -c 'import json,sys
+try:
+    d=json.load(sys.stdin)
+    print("1" if any(p.get("PolicyName")=="AliyunOSSFullAccess" for p in ((d.get("Policies") or {}).get("Policy") or [])) else "0")
+except Exception:
+    print("0")' || true)"
+if [ "$HAD_OSS_FULL" != "1" ]; then
+  ADDED_OSS_FULL=1
+  aliyun ram AttachPolicyToUser --PolicyName AliyunOSSFullAccess --PolicyType System --UserName "$RAM_USER" >/dev/null
+fi
+
+say "installing oss2 helper and creating/checking Bucket and CORS..."
+TMP_PY="$(mktemp -d)"
+if python3 -m pip install --quiet --disable-pip-version-check --no-input --target "$TMP_PY" oss2; then
+  if PYTHONPATH="$TMP_PY${PYTHONPATH:+:$PYTHONPATH}" \
+    DSH_OSS_AK="$AK_ID" DSH_OSS_SK="$AK_SECRET" DSH_OSS_REGION="$REGION" \
+    DSH_OSS_BUCKET="$BUCKET" DSH_OSS_ORIGINS="$CORS_ORIGIN" \
+    python3 - <<'PY'
+import os, sys
+import oss2
+
+region = os.environ["DSH_OSS_REGION"]
+bucket_name = os.environ["DSH_OSS_BUCKET"]
+origins = [item.strip() for item in os.environ["DSH_OSS_ORIGINS"].split(",") if item.strip()] or ["*"]
+endpoint = f"oss-{region}.aliyuncs.com"
+auth = oss2.Auth(os.environ["DSH_OSS_AK"], os.environ["DSH_OSS_SK"])
+bucket = oss2.Bucket(auth, endpoint, bucket_name)
+exists = True
+try:
+    bucket.get_bucket_info()
+except oss2.exceptions.OssError as error:
+    if getattr(error, "status", None) == 404 or getattr(error, "code", "") == "NoSuchBucket":
+        exists = False
+    else:
+        print(f"OSS lookup failed: {getattr(error, 'code', '')} {getattr(error, 'status', '')}", file=sys.stderr)
+        raise
+if not exists:
+    bucket.create_bucket()
+    print(f"created bucket {bucket_name}")
+else:
+    print(f"using existing bucket {bucket_name}")
+bucket.put_bucket_acl(oss2.BUCKET_ACL_PRIVATE)
+rule = oss2.models.CorsRule(
+    allowed_origins=origins,
+    allowed_methods=["GET", "PUT", "HEAD", "POST", "DELETE"],
+    allowed_headers=["*"],
+    expose_headers=["ETag"],
+    max_age_seconds=600,
+)
+bucket.put_bucket_cors(oss2.models.BucketCors([rule]))
+print("CORS configured")
+PY
+  then
+    OSS_OK=1
+  else
+    say "warning: Bucket/CORS setup failed. The credential JSON is still printed below; configure the bucket and CORS manually if needed."
+  fi
+else
+  say "warning: could not install oss2; skipping automatic Bucket/CORS setup."
+fi
+
+# Detach the temporary managed policy before showing the credentials.
+if [ "$ADDED_OSS_FULL" -eq 1 ]; then
+  if aliyun ram DetachPolicyFromUser --PolicyName AliyunOSSFullAccess --PolicyType System --UserName "$RAM_USER" >/dev/null 2>&1; then
+    ADDED_OSS_FULL=0
+  else
+    DETACH_OK=0
+    say "warning: could not detach temporary AliyunOSSFullAccess from $RAM_USER; detach it in RAM console."
+  fi
+fi
+
+# Final output is the ONLY place the secret is printed.
+printf '\n===== DSH OSS MOBILE CREDENTIAL JSON =====\n'
+python3 - "$AK_ID" "$AK_SECRET" "$ROLE_ARN" "$BUCKET" "$ENDPOINT" "$REGION" "$PREFIX" <<'PY'
+import json, sys
+ak, sk, role, bucket, endpoint, region, prefix = sys.argv[1:8]
+print(json.dumps({
+    "accessKeyId": ak,
+    "accessKeySecret": sk,
+    "roleArn": role,
+    "bucket": bucket,
+    "endpoint": endpoint,
+    "region": region,
+    "prefix": prefix,
+}, ensure_ascii=False, indent=2))
+PY
+printf '===== END DSH OSS MOBILE CREDENTIAL JSON =====\n'
+printf '\nCopy the JSON above into DSH Settings -> OSS 手机桥 -> 一键凭证 JSON, then save.\n'
+printf 'Do not share this JSON: it contains AccessKeySecret.\n'
+
+if [ "$OSS_OK" -ne 1 ] || [ "$DETACH_OK" -ne 1 ]; then
+  exit 1
+fi

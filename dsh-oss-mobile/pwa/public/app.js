@@ -51,6 +51,7 @@ const state = {
   collapsedGroups: new Set(),
   artifactPreview: null,
   sheetKey: null,
+  composerPicker: null,
 }
 
 /* ------------------------------------------------------------------ */
@@ -638,6 +639,7 @@ function resetRuntime() {
   state.collapsedGroups = new Set()
   state.artifactPreview = null
   state.sheetKey = null
+  state.composerPicker = null
   state.initializing = true
 }
 
@@ -1301,6 +1303,7 @@ function renderArtifactPreview() {
 /* ------------------------------------------------------------------ */
 
 function openNewSession() {
+  state.composerPicker = null
   state.view = 'new'
   state.activeSessionId = null
   state.pendingNewSessionId = null
@@ -1311,6 +1314,7 @@ function openNewSession() {
 }
 
 function openSession(id) {
+  state.composerPicker = null
   state.activeSessionId = id
   state.view = 'session'
   state.forceScrollBottom = true
@@ -1319,6 +1323,7 @@ function openSession(id) {
 }
 
 function backToList() {
+  state.composerPicker = null
   state.view = 'list'
   state.activeSessionId = null
   state.pendingNewSessionId = null
@@ -1932,72 +1937,134 @@ function renderArtifacts(artifacts) {
   )
 }
 
-function modelControls(index, meta) {
-  const groups = index?.catalogs?.models?.groups || []
-  const current = meta.model || {}
-  const currentKey = current.provider && current.model ? `${current.provider}::${current.model}` : ''
-  const field = (label, control, full) => h('label', { class: `control-field${full ? ' full' : ''}` },
-    h('span', { class: 'control-label' }, label), control)
-  const select = h('select', {
-    'aria-label': '模型',
-    onChange: (event) => {
-      const value = event.target.value
-      if (!value) return
-      const [provider, model] = value.split('::')
-      const info = findModel(index, provider, model)
-      const effort = info?.reasoning?.defaultEffort || ''
-      void chooseModel(provider, model, effort || undefined)
-    },
-  })
-  select.appendChild(h('option', { value: '' }, '选择模型'))
-  for (const group of groups) {
-    const optgroup = h('optgroup', { label: group.name || group.id })
-    for (const model of group.models || []) {
-      optgroup.appendChild(h('option', { value: `${group.id}::${model.id}` }, model.name || model.id))
+function composerMeta() {
+  if (!state.activeSessionId || !state.index) return null
+  return state.index.sessions.find(session => session.id === state.activeSessionId) || null
+}
+
+function openComposerPicker(kind) {
+  if (!state.activeSessionId) return
+  state.composerPicker = kind
+  render()
+}
+
+function closeComposerPicker() {
+  if (state.composerPicker === null) return
+  state.composerPicker = null
+  render()
+}
+
+function renderComposerPicker() {
+  const kind = state.composerPicker
+  if (!kind) return null
+  const meta = composerMeta()
+  if (!meta) return null
+  const index = state.index
+  let title = ''
+  const body = []
+  if (kind === 'model') {
+    title = '模型与思考强度'
+    const groups = index?.catalogs?.models?.groups || []
+    const current = meta.model || {}
+    const currentKey = current.provider && current.model ? `${current.provider}::${current.model}` : ''
+    if (groups.length === 0) {
+      body.push(h('div', { class: 'picker-empty' }, '电脑端没有提供模型列表。'))
+    } else {
+      for (const group of groups) {
+        body.push(h('div', { class: 'picker-group-title', key: `g-${group.id}` }, group.name || group.id))
+        const list = h('div', { class: 'picker-list' })
+        for (const model of group.models || []) {
+          const key = `${group.id}::${model.id}`
+          const selected = key === currentKey
+          list.appendChild(h('button', {
+            type: 'button', class: `picker-option${selected ? ' selected' : ''}`,
+            'aria-pressed': selected ? 'true' : 'false',
+            onClick: () => {
+              state.composerPicker = null
+              render()
+              void chooseModel(group.id, model.id, model.reasoning?.defaultEffort || undefined)
+            },
+          },
+            h('span', { class: 'picker-check', 'aria-hidden': 'true' }, selected ? '✓' : ''),
+            h('span', { class: 'picker-text' },
+              h('span', { class: 'picker-name' }, model.name || model.id),
+              model.id !== (model.name || model.id)
+                ? h('span', { class: 'picker-desc' }, model.id)
+                : null,
+            ),
+          ))
+        }
+        body.push(list)
+      }
+      const info = current.provider && current.model ? findModel(index, current.provider, current.model) : null
+      const efforts = info?.reasoning?.efforts || []
+      if (efforts.length > 0) {
+        body.push(h('div', { class: 'picker-section-title' }, '思考强度'))
+        const list = h('div', { class: 'picker-list' })
+        const currentEffort = current.reasoningEffort || ''
+        const choices = [{ id: '', name: '默认思考强度' }, ...efforts.map(effort => ({ id: effort.id, name: effort.name || effort.id }))]
+        if (currentEffort && !efforts.some(effort => effort.id === currentEffort)) {
+          choices.push({ id: currentEffort, name: currentEffort })
+        }
+        for (const effort of choices) {
+          const selected = effort.id === currentEffort
+          list.appendChild(h('button', {
+            type: 'button', class: `picker-option${selected ? ' selected' : ''}`,
+            'aria-pressed': selected ? 'true' : 'false',
+            onClick: () => {
+              state.composerPicker = null
+              render()
+              void chooseModel(current.provider, current.model, effort.id || undefined)
+            },
+          },
+            h('span', { class: 'picker-check', 'aria-hidden': 'true' }, selected ? '✓' : ''),
+            h('span', { class: 'picker-text' }, h('span', { class: 'picker-name' }, effort.name)),
+          ))
+        }
+        body.push(list)
+      }
     }
-    select.appendChild(optgroup)
+  } else {
+    title = '权限模式'
+    const options = index?.catalogs?.permissions?.options || []
+    const currentValue = meta.permission?.currentValue || ''
+    if (options.length === 0) {
+      body.push(h('div', { class: 'picker-empty' }, '电脑端没有提供权限模式列表。'))
+    } else {
+      const list = h('div', { class: 'picker-list' })
+      for (const option of options) {
+        const selected = option.value === currentValue
+        list.appendChild(h('button', {
+          type: 'button', class: `picker-option${selected ? ' selected' : ''}`,
+          'aria-pressed': selected ? 'true' : 'false',
+          onClick: () => {
+            state.composerPicker = null
+            render()
+            void choosePermission(option.value)
+          },
+        },
+          h('span', { class: 'picker-check', 'aria-hidden': 'true' }, selected ? '✓' : ''),
+          h('span', { class: 'picker-text' },
+            h('span', { class: 'picker-name' }, option.name || option.value),
+            option.description ? h('span', { class: 'picker-desc' }, option.description) : null,
+          ),
+        ))
+      }
+      body.push(list)
+    }
   }
-  if (currentKey && !findModel(index, current.provider, current.model)) {
-    select.appendChild(h('option', { value: currentKey }, `${current.provider}/${current.model}`))
-  }
-  select.value = currentKey
-  const controls = [field('模型', select, true)]
-  const info = current.provider && current.model ? findModel(index, current.provider, current.model) : null
-  const efforts = info?.reasoning?.efforts || []
-  if (efforts.length > 0) {
-    const effortSelect = h('select', {
-      'aria-label': '思考强度',
-      onChange: (event) => {
-        void chooseModel(current.provider, current.model, event.target.value || undefined)
-      },
-    })
-    effortSelect.appendChild(h('option', { value: '' }, '默认思考强度'))
-    for (const effort of efforts) {
-      effortSelect.appendChild(h('option', { value: effort.id }, effort.name || effort.id))
-    }
-    if (current.reasoningEffort && !efforts.some(effort => effort.id === current.reasoningEffort)) {
-      effortSelect.appendChild(h('option', { value: current.reasoningEffort }, current.reasoningEffort))
-    }
-    effortSelect.value = current.reasoningEffort || ''
-    controls.push(field('思考强度', effortSelect))
-  }
-  const options = index?.catalogs?.permissions?.options || []
-  const currentPermission = meta.permission?.currentValue || ''
-  if (options.length > 0) {
-    const permissionSelect = h('select', {
-      'aria-label': '权限模式',
-      onChange: (event) => { void choosePermission(event.target.value) },
-    })
-    if (currentPermission && !options.some(option => option.value === currentPermission)) {
-      permissionSelect.appendChild(h('option', { value: currentPermission }, currentPermission))
-    }
-    for (const option of options) {
-      permissionSelect.appendChild(h('option', { value: option.value }, option.name || option.value))
-    }
-    permissionSelect.value = currentPermission
-    controls.push(field('权限模式', permissionSelect))
-  }
-  return controls
+  return h('div', {
+    class: 'sheet-backdrop picker-backdrop',
+    onClick: (event) => { if (event.target === event.currentTarget) closeComposerPicker() },
+  },
+    h('div', { class: 'sheet picker-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'composer-picker-title' },
+      h('div', { class: 'sheet-head' },
+        h('h2', { id: 'composer-picker-title' }, title),
+        h('button', { type: 'button', class: 'chip-btn', onClick: closeComposerPicker }, '关闭'),
+      ),
+      h('div', { class: 'picker-body' }, body),
+    ),
+  )
 }
 
 const composer = {
@@ -2007,6 +2074,8 @@ const composer = {
   attach: null,
   textarea: null,
   fileInput: null,
+  picks: null,
+  picksSignature: null,
   stopButton: null,
   sendButton: null,
   hint: null,
@@ -2089,6 +2158,7 @@ function ensureComposer() {
     },
   })
   const fileLabel = h('label', { class: 'chip-btn file-label' }, '添加文件', fileInput)
+  const picks = h('div', { class: 'composer-picks', hidden: true })
   const stopButton = h('button', {
     type: 'button', class: 'danger-btn',
     onClick: () => { if (composer.meta && composer.meta.id) void stopSession(composer.meta.id) },
@@ -2102,6 +2172,7 @@ function ensureComposer() {
   const box = h('div', { class: 'composer-box' },
     attach,
     textarea,
+    picks,
     h('div', { class: 'composer-row' },
       fileLabel,
       h('div', { class: 'spacer' }),
@@ -2113,8 +2184,8 @@ function ensureComposer() {
   const rootEl = h('div', { class: 'composer', id: 'composer-el' }, inner)
   root.replaceChildren(rootEl)
   Object.assign(composer, {
-    rootEl, slashMenu, pendingJump, attach, textarea, fileInput, stopButton, sendButton, hint,
-    meta: null, attachSignature: null,
+    rootEl, slashMenu, pendingJump, attach, textarea, fileInput, picks, picksSignature: null,
+    stopButton, sendButton, hint, meta: null, attachSignature: null,
   })
   return composer
 }
@@ -2141,6 +2212,35 @@ function updateComposer(meta) {
     current.pendingJump.hidden = true
   }
   current.stopButton.hidden = meta.running !== true
+  const showPicks = Boolean(meta.id)
+  current.picks.hidden = !showPicks
+  if (showPicks) {
+    const model = meta.model || {}
+    const permission = meta.permission?.currentValue || ''
+    const signature = JSON.stringify({
+      id: meta.id, model, permission,
+      groups: (state.index?.catalogs?.models?.groups || []).map(group => [group.id, (group.models || []).map(item => item.id)]),
+      permissions: state.index?.catalogs?.permissions?.options || [],
+    })
+    if (signature !== current.picksSignature) {
+      current.picksSignature = signature
+      const buttons = []
+      const info = model.provider && model.model ? findModel(state.index, model.provider, model.model) : null
+      const modelName = info?.name || model.model || '选择模型'
+      const effortName = (info?.reasoning?.efforts || []).find(effort => effort.id === model.reasoningEffort)?.name || model.reasoningEffort || ''
+      buttons.push(h('button', {
+        type: 'button', class: 'composer-pick', onClick: () => { openComposerPicker('model') },
+      }, `模型 · ${modelName}${effortName ? ` · ${effortName}` : ''}`))
+      if ((state.index?.catalogs?.permissions?.options || []).length > 0) {
+        buttons.push(h('button', {
+          type: 'button', class: 'composer-pick', onClick: () => { openComposerPicker('permission') },
+        }, `权限 · ${permissionLabel(state.index, permission)}`))
+      }
+      current.picks.replaceChildren(...buttons)
+    }
+  } else {
+    current.picksSignature = null
+  }
   const slashCount = (state.index?.catalogs?.commands || []).length
   current.hint.textContent = slashCount > 0 ? '输入 / 查看 Slash 命令 · 内容端到端加密' : '内容端到端加密，仅经 OSS 传输'
   updateComposerAttachments()
@@ -2248,8 +2348,13 @@ function renderSessionView(index, meta, data) {
   const pending = Array.isArray(meta.pending) ? meta.pending : []
   const goal = meta.goal
   const sticky = h('div', { class: 'session-head-sticky' },
-    h('button', { id: 'back-to-list', type: 'button', class: 'back', onClick: backToList }, '‹ 返回会话列表'),
-    h('div', { class: 's-name' }, meta.title || data?.title || '会话'),
+    h('div', { class: 's-head-row' },
+      h('button', {
+        id: 'back-to-list', type: 'button', class: 'back', onClick: backToList,
+        'aria-label': '返回会话列表', title: '返回会话列表',
+      }, '‹'),
+      h('div', { class: 's-name' }, meta.title || data?.title || '会话'),
+    ),
     h('div', { class: 'row', style: { marginTop: '4px' } },
       h('span', {
         id: 'session-live-badge',
@@ -2263,15 +2368,14 @@ function renderSessionView(index, meta, data) {
       h('span', { id: 'session-time', class: 'small' }, relTime(meta.updatedAt)),
     ),
   )
-  const panel = h('div', { class: 'session-panel' },
-    h('div', { class: 'controls' }, modelControls(index, meta)),
-    goal?.objective
-      ? h('div', { class: 'goal-box' },
+  const panel = goal?.objective
+    ? h('div', { class: 'session-panel' },
+        h('div', { class: 'goal-box' },
           h('div', { class: 'g-label' }, `目标 · ${goalPhaseLabel(goal.phase)}${goal.maxGoalRounds ? ` · 第 ${goal.roundsStarted || 0}/${goal.maxGoalRounds} 轮` : ''}`),
           h('div', null, goal.objective),
-        )
-      : null,
-  )
+        ),
+      )
+    : null
 
   const timeline = h('div', { class: 'timeline' })
   if (!data) {
@@ -2298,8 +2402,13 @@ function renderSessionView(index, meta, data) {
 
 function renderNewSessionView() {
   const sticky = h('div', { class: 'session-head-sticky' },
-    h('button', { id: 'back-to-list', type: 'button', class: 'back', onClick: backToList }, '‹ 返回会话列表'),
-    h('div', { class: 's-name' }, '新会话'),
+    h('div', { class: 's-head-row' },
+      h('button', {
+        id: 'back-to-list', type: 'button', class: 'back', onClick: backToList,
+        'aria-label': '返回会话列表', title: '返回会话列表',
+      }, '‹'),
+      h('div', { class: 's-name' }, '新会话'),
+    ),
     h('div', { class: 'row', style: { marginTop: '4px' } },
       h('span', { class: 'badge' }, '发送第一条消息后创建'),
     ),
@@ -2453,6 +2562,13 @@ function render(force = true) {
   if (activePendingKey && activePendingKey !== state.lastPendingKey) state.forceScrollToPending = true
   state.lastPendingKey = activePendingKey
   regions.topbar.replaceChildren(renderTopbar())
+  const topbarHeight = regions.topbar.getBoundingClientRect().height
+  if (topbarHeight > 0) {
+    const value = `${Math.round(topbarHeight)}px`
+    if (document.documentElement.style.getPropertyValue('--topbar-height') !== value) {
+      document.documentElement.style.setProperty('--topbar-height', value)
+    }
+  }
   if (state.error && currentPairing()) {
     regions.banner.replaceChildren(h('div', { class: 'banner' },
       `${state.error} `,
@@ -2470,6 +2586,7 @@ function render(force = true) {
   }
   const sheetKey = JSON.stringify({
     device: state.showDeviceSheet === true,
+    picker: state.composerPicker || null,
     preview: state.artifactPreview ? {
       id: state.artifactPreview.artifact.id,
       status: state.artifactPreview.status,
@@ -2483,6 +2600,10 @@ function render(force = true) {
     const sheets = []
     if (state.showDeviceSheet) sheets.push(renderDeviceSheet())
     if (state.artifactPreview) sheets.push(renderArtifactPreview())
+    if (state.composerPicker) {
+      const picker = renderComposerPicker()
+      if (picker) sheets.push(picker)
+    }
     appendChildren(regions.sheet, sheets)
     state.sheetKey = sheetKey
   }
@@ -2561,6 +2682,10 @@ async function boot() {
     if (location.hash.startsWith('#pair=')) void adoptFromLocationHash()
   })
   window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && state.composerPicker) {
+      closeComposerPicker()
+      return
+    }
     if (event.key === 'Escape' && state.artifactPreview) {
       closeArtifactPreview()
       return
