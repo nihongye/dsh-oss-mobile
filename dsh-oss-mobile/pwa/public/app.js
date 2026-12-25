@@ -96,6 +96,20 @@ function h(tag, props, ...children) {
   return node
 }
 
+const COMPOSER_ICONS = {
+  model: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z"/></svg>',
+  permission: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 2.8v5.7c0 4.4-2.9 8-7 9.5-4.1-1.5-7-5.1-7-9.5V5.8z"/><path d="M9 12l2 2 4-4"/></svg>',
+  attach: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5l-8.7 8.7a5 5 0 0 1-7.1-7.1l9-9a3.2 3.2 0 0 1 4.6 4.6l-9 9a1.5 1.5 0 0 1-2.1-2.1l8.2-8.2"/></svg>',
+}
+
+function composerIcon(name) {
+  const span = document.createElement('span')
+  span.className = 'composer-icon-glyph'
+  span.setAttribute('aria-hidden', 'true')
+  span.innerHTML = COMPOSER_ICONS[name] || ''
+  return span
+}
+
 /* ------------------------------------------------------------------ */
 /* Formatting                                                          */
 /* ------------------------------------------------------------------ */
@@ -1967,6 +1981,12 @@ function renderComposerPicker() {
     const groups = index?.catalogs?.models?.groups || []
     const current = meta.model || {}
     const currentKey = current.provider && current.model ? `${current.provider}::${current.model}` : ''
+    const currentInfo = current.provider && current.model ? findModel(index, current.provider, current.model) : null
+    const currentName = currentInfo?.name || current.model || '未选择'
+    const currentEffortName = current.reasoningEffort
+      ? ((currentInfo?.reasoning?.efforts || []).find(effort => effort.id === current.reasoningEffort)?.name || current.reasoningEffort)
+      : ''
+    body.push(h('div', { class: 'picker-current' }, `当前：${currentName}${currentEffortName ? ` · ${currentEffortName}` : ''}`))
     if (groups.length === 0) {
       body.push(h('div', { class: 'picker-empty' }, '电脑端没有提供模型列表。'))
     } else {
@@ -1996,7 +2016,7 @@ function renderComposerPicker() {
         }
         body.push(list)
       }
-      const info = current.provider && current.model ? findModel(index, current.provider, current.model) : null
+      const info = currentInfo
       const efforts = info?.reasoning?.efforts || []
       if (efforts.length > 0) {
         body.push(h('div', { class: 'picker-section-title' }, '思考强度'))
@@ -2028,6 +2048,7 @@ function renderComposerPicker() {
     title = '权限模式'
     const options = index?.catalogs?.permissions?.options || []
     const currentValue = meta.permission?.currentValue || ''
+    body.push(h('div', { class: 'picker-current' }, `当前：${permissionLabel(index, currentValue)}`))
     if (options.length === 0) {
       body.push(h('div', { class: 'picker-empty' }, '电脑端没有提供权限模式列表。'))
     } else {
@@ -2074,8 +2095,8 @@ const composer = {
   attach: null,
   textarea: null,
   fileInput: null,
-  picks: null,
-  picksSignature: null,
+  modelButton: null,
+  permissionButton: null,
   stopButton: null,
   sendButton: null,
   hint: null,
@@ -2157,8 +2178,18 @@ function ensureComposer() {
       }
     },
   })
-  const fileLabel = h('label', { class: 'chip-btn file-label' }, '添加文件', fileInput)
-  const picks = h('div', { class: 'composer-picks', hidden: true })
+  const fileLabel = h('label', {
+    class: 'chip-btn file-label composer-icon',
+    title: '添加文件', 'aria-label': '添加文件',
+  }, composerIcon('attach'), fileInput)
+  const modelButton = h('button', {
+    type: 'button', id: 'composer-model-btn', class: 'composer-icon', hidden: true,
+    onClick: () => { openComposerPicker('model') },
+  }, composerIcon('model'))
+  const permissionButton = h('button', {
+    type: 'button', id: 'composer-permission-btn', class: 'composer-icon', hidden: true,
+    onClick: () => { openComposerPicker('permission') },
+  }, composerIcon('permission'))
   const stopButton = h('button', {
     type: 'button', class: 'danger-btn',
     onClick: () => { if (composer.meta && composer.meta.id) void stopSession(composer.meta.id) },
@@ -2172,8 +2203,9 @@ function ensureComposer() {
   const box = h('div', { class: 'composer-box' },
     attach,
     textarea,
-    picks,
     h('div', { class: 'composer-row' },
+      modelButton,
+      permissionButton,
       fileLabel,
       h('div', { class: 'spacer' }),
       stopButton,
@@ -2184,7 +2216,7 @@ function ensureComposer() {
   const rootEl = h('div', { class: 'composer', id: 'composer-el' }, inner)
   root.replaceChildren(rootEl)
   Object.assign(composer, {
-    rootEl, slashMenu, pendingJump, attach, textarea, fileInput, picks, picksSignature: null,
+    rootEl, slashMenu, pendingJump, attach, textarea, fileInput, modelButton, permissionButton,
     stopButton, sendButton, hint, meta: null, attachSignature: null,
   })
   return composer
@@ -2212,34 +2244,25 @@ function updateComposer(meta) {
     current.pendingJump.hidden = true
   }
   current.stopButton.hidden = meta.running !== true
-  const showPicks = Boolean(meta.id)
-  current.picks.hidden = !showPicks
-  if (showPicks) {
+  const isSession = Boolean(meta.id)
+  const permissionOptions = state.index?.catalogs?.permissions?.options || []
+  current.modelButton.hidden = !isSession
+  current.permissionButton.hidden = !isSession || permissionOptions.length === 0
+  if (isSession) {
     const model = meta.model || {}
-    const permission = meta.permission?.currentValue || ''
-    const signature = JSON.stringify({
-      id: meta.id, model, permission,
-      groups: (state.index?.catalogs?.models?.groups || []).map(group => [group.id, (group.models || []).map(item => item.id)]),
-      permissions: state.index?.catalogs?.permissions?.options || [],
-    })
-    if (signature !== current.picksSignature) {
-      current.picksSignature = signature
-      const buttons = []
-      const info = model.provider && model.model ? findModel(state.index, model.provider, model.model) : null
-      const modelName = info?.name || model.model || '选择模型'
-      const effortName = (info?.reasoning?.efforts || []).find(effort => effort.id === model.reasoningEffort)?.name || model.reasoningEffort || ''
-      buttons.push(h('button', {
-        type: 'button', class: 'composer-pick', onClick: () => { openComposerPicker('model') },
-      }, `模型 · ${modelName}${effortName ? ` · ${effortName}` : ''}`))
-      if ((state.index?.catalogs?.permissions?.options || []).length > 0) {
-        buttons.push(h('button', {
-          type: 'button', class: 'composer-pick', onClick: () => { openComposerPicker('permission') },
-        }, `权限 · ${permissionLabel(state.index, permission)}`))
-      }
-      current.picks.replaceChildren(...buttons)
+    const modelInfo = model.provider && model.model ? findModel(state.index, model.provider, model.model) : null
+    const modelName = modelInfo?.name || model.model || '未选择'
+    const effortName = (modelInfo?.reasoning?.efforts || []).find(effort => effort.id === model.reasoningEffort)?.name || model.reasoningEffort || ''
+    const modelLabel = `模型：${modelName}${effortName ? ` · ${effortName}` : ''}（点击切换）`
+    if (current.modelButton.getAttribute('aria-label') !== modelLabel) {
+      current.modelButton.setAttribute('aria-label', modelLabel)
+      current.modelButton.title = modelLabel
     }
-  } else {
-    current.picksSignature = null
+    const permissionText = `权限模式：${permissionLabel(state.index, meta.permission?.currentValue)}（点击切换）`
+    if (current.permissionButton.getAttribute('aria-label') !== permissionText) {
+      current.permissionButton.setAttribute('aria-label', permissionText)
+      current.permissionButton.title = permissionText
+    }
   }
   const slashCount = (state.index?.catalogs?.commands || []).length
   current.hint.textContent = slashCount > 0 ? '输入 / 查看 Slash 命令 · 内容端到端加密' : '内容端到端加密，仅经 OSS 传输'

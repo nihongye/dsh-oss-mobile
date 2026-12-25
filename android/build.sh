@@ -40,6 +40,8 @@ rm -rf assets/www
 mkdir -p assets/www
 mkdir -p assets/www res/drawable
 cp -a ../dsh-oss-mobile/pwa/public/. assets/www/
+# The PWA server may also host the downloadable APK; never bundle it inside itself.
+rm -f assets/www/DSH-Mobile.apk
 cp ../dsh-oss-mobile/pwa/public/icons/icon-512.png res/drawable/ic_launcher.png
 
 "$BUILD_TOOLS/aapt2" compile --dir res -o build/compiled.zip

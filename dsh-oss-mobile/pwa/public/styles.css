@@ -41,7 +41,7 @@
 [hidden] { display: none !important; }
 
 html {
-  scroll-padding-bottom: 240px;
+  scroll-padding-bottom: 210px;
 }
 
 html, body {
@@ -63,7 +63,7 @@ button { -webkit-tap-highlight-color: transparent; }
   width: 100%;
   max-width: 820px;
   margin: 0 auto;
-  padding: 0 12px calc(240px + env(safe-area-inset-bottom, 0px));
+  padding: 0 12px calc(210px + env(safe-area-inset-bottom, 0px));
   min-height: 100vh;
 }
 
@@ -581,24 +581,32 @@ textarea { resize: vertical; line-height: 1.5; }
   font-size: 16px;
 }
 .composer-box textarea:focus { border: none; }
-.composer-picks { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.composer-pick {
+.composer-icon {
+  width: 40px;
+  min-width: 40px;
+  height: 40px;
+  min-height: 40px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
   border: 1px solid var(--border);
+  border-radius: 999px;
   background: var(--panel-2);
   color: var(--text);
-  border-radius: 999px;
-  padding: 4px 10px;
-  min-height: 32px;
-  max-width: 100%;
-  font-size: 12px;
-  line-height: 1.35;
-  text-align: left;
   cursor: pointer;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.composer-pick:active { border-color: var(--brand); }
+.composer-icon:active { border-color: var(--brand); }
+.composer-icon-glyph { display: inline-flex; width: 18px; height: 18px; }
+.composer-icon-glyph svg { display: block; width: 18px; height: 18px; }
+.chip-btn.file-label.composer-icon {
+  width: 40px;
+  max-width: 40px;
+  min-height: 40px;
+  padding: 0;
+  overflow: hidden;
+}
 .composer-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .composer-row .spacer { flex: 1; }
 .composer-attach {
@@ -718,6 +726,7 @@ textarea { resize: vertical; line-height: 1.5; }
 .picker-desc { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .picker-section-title { font-size: 12px; font-weight: 600; color: var(--muted); margin: 12px 2px 2px; }
 .picker-empty { padding: 10px 2px; color: var(--muted); font-size: 13px; }
+.picker-current { padding: 8px 10px; border-radius: 9px; background: var(--panel-2); color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 
 /* Toasts */
 .toasts {

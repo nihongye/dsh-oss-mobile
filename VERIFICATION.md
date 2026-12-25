@@ -41,7 +41,7 @@ This is a sanitized technical verification summary. It intentionally omits local
    - approval and question cards answered from the phone, with local pending UI settlement;
    - session list grouped by Workspace in the desktop registry order, with ungrouped sessions last, archived sessions hidden, and collapsible group headers;
    - sticky topbar and a compact session header remain pinned while scrolling;
-   - model and permission controls live in the composer as touch pills that open option sheets (matching the desktop composer tool row), with no stale controls left in the session panel;
+   - model, permission and attach controls are compact icon buttons sharing one row with send/stop (matching the desktop composer tool row); tapping the model/permission icon opens an option sheet that shows the real current model/effort/permission (checkmark + “当前：…” line) from live session metadata, with no stale controls left in the session panel;
    - cumulative token usage and cache-hit rate displayed in session cards and the session header, matching the desktop UsagePill aggregate;
    - queued message display with `立即发送`; steering moves the item into the already-steering group;
    - live phase display (`thinking`, generating, preparing tool, executing tool) with tool names only;
