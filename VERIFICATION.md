@@ -12,7 +12,7 @@ This is a sanitized technical verification summary. It intentionally omits local
 
 ## Verified behavior
 
-1. **Unit tests**: 19 tests pass via `npm test`, covering:
+1. **Unit tests**: 20 tests pass via `npm test`, covering:
    - AES-256-GCM JSON/binary envelopes and AAD binding;
    - event-ordered timeline and aggregate process cards without leaking raw reasoning, tool arguments or tool results;
    - text/JSON credential file parsing with dummy fixture data;
@@ -21,7 +21,8 @@ This is a sanitized technical verification summary. It intentionally omits local
    - assistant-stream phase tracking;
    - command dispatch and settings-client pending-UI settlement;
    - Assistant narration accompanying tool calls is preserved without leaking reasoning/tool arguments;
-   - Workspace registry order, membership, archived and pinned identities are projected for phone grouping.
+   - Workspace registry order, membership, archived and pinned identities are projected for phone grouping;
+   - cumulative token usage buckets and cache-hit percentage match DSH Web (including assistant attempts and retry replacement).
 
 2. **Aliyun STS + OSS protocol**:
    - STS AssumeRole with a private bucket; bootstrap object public-read and all other objects private;
@@ -36,6 +37,7 @@ This is a sanitized technical verification summary. It intentionally omits local
    - new-session creation from the phone;
    - approval and question cards answered from the phone, with local pending UI settlement;
    - session list grouped by Workspace in the desktop registry order, with ungrouped sessions last, archived sessions hidden, and collapsible group headers;
+   - cumulative token usage and cache-hit rate displayed in session cards and the session header, matching the desktop UsagePill aggregate;
    - queued message display with `立即发送`; steering moves the item into the already-steering group;
    - live phase display (`thinking`, generating, preparing tool, executing tool) with tool names only;
    - Assistant narration that accompanies tool calls is visible in the phone timeline (verified against a real steered answer), while tool arguments and reasoning remain absent;

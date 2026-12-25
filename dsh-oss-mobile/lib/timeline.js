@@ -283,6 +283,95 @@ export function buildTimeline(events) {
   return { items, artifacts, title, lastSeq }
 }
 
+function tokenCount(value) {
+  const number = Number(value)
+  return Number.isFinite(number) && number > 0 ? Math.floor(number) : 0
+}
+
+/**
+ * Normalize one token-usage projection/bucket object into the shape the PWA
+ * displays, matching DSH Web's UsagePill total (prompt-side buckets + output).
+ * @param {any} value raw buckets or already-normalized usage
+ * @returns {{uncachedInputTokens:number,outputTokens:number,cacheReadTokens:number,cacheWriteTokens:number,totalTokens:number,cacheHitPercent:number|null}|null}
+ */
+export function normalizeTokenUsage(value) {
+  if (!value || typeof value !== 'object') return null
+  const uncachedInputTokens = tokenCount(value.uncachedInputTokens)
+  const outputTokens = tokenCount(value.outputTokens)
+  const cacheReadTokens = tokenCount(value.cacheReadTokens)
+  const cacheWriteTokens = tokenCount(value.cacheWriteTokens)
+  const totalTokens = uncachedInputTokens + outputTokens + cacheReadTokens + cacheWriteTokens
+  if (totalTokens <= 0) return null
+  const billed = uncachedInputTokens + cacheReadTokens + cacheWriteTokens
+  return {
+    uncachedInputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    totalTokens,
+    cacheHitPercent: billed > 0 ? Math.round((cacheReadTokens / billed) * 100) : null,
+  }
+}
+
+function usageFromStream(stream) {
+  if (!Array.isArray(stream)) return null
+  for (let index = stream.length - 1; index >= 0; index -= 1) {
+    const record = stream[index]
+    if (!record || typeof record !== 'object') continue
+    if (record.chunk?.type === 'usage' && record.chunk.usage) return record.chunk.usage
+    if (record.chunk?.type === 'finish' && record.chunk.usage) return record.chunk.usage
+    if (record.type === 'usage' && record.usage) return record.usage
+  }
+  return null
+}
+
+function usageOfEvent(event) {
+  if (event.type === 'assistant/message' && event.data?.usage && typeof event.data.usage === 'object') {
+    return event.data.usage
+  }
+  if (event.type === 'assistant/attempt') return usageFromStream(event.data?.stream)
+  return null
+}
+
+/**
+ * Fold provider-reported token usage from session events, mirroring the
+ * Host's tokenUsage projection including retry replacement.
+ * @param {readonly any[]} events chronological session events
+ * @returns normalized cumulative usage or null
+ */
+export function tokenUsageFromEvents(events) {
+  const totals = { uncachedInputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
+  let last = null
+  for (const event of [...events].sort((left, right) => left.seq - right.seq)) {
+    const data = event.data && typeof event.data === 'object' ? event.data : {}
+    if (event.type === 'llm/retry-started') {
+      if (last && last.turn === data.turn && last.step === data.step) last = null
+      continue
+    }
+    if (event.type !== 'assistant/message' && event.type !== 'assistant/attempt') continue
+    const usage = usageOfEvent(event)
+    if (!usage) continue
+    const buckets = {
+      uncachedInputTokens: tokenCount(usage.inputTokens),
+      outputTokens: tokenCount(usage.outputTokens),
+      cacheReadTokens: tokenCount(usage.cacheReadTokens),
+      cacheWriteTokens: tokenCount(usage.cacheWriteTokens),
+    }
+    const sameSlot = last && last.turn === data.turn && last.step === data.step
+    const previous = sameSlot ? last.buckets : null
+    if (previous
+      && previous.uncachedInputTokens === buckets.uncachedInputTokens
+      && previous.outputTokens === buckets.outputTokens
+      && previous.cacheReadTokens === buckets.cacheReadTokens
+      && previous.cacheWriteTokens === buckets.cacheWriteTokens) continue
+    for (const key of Object.keys(totals)) {
+      totals[key] = totals[key] - (previous?.[key] || 0) + buckets[key]
+    }
+    last = { turn: data.turn, step: data.step, buckets }
+  }
+  return normalizeTokenUsage(totals)
+}
+
 /**
  * Derive the session metadata the mobile index needs from its event log.
  * @param {readonly any[]} events chronological Session events.
@@ -347,7 +436,10 @@ export function summarizeEvents(events) {
   }
   let derivedContext = context
   if (derivedContext === null) derivedContext = null
-  return { title, model, permission, goal, context: derivedContext, firstUserText, lastSeq }
+  return {
+    title, model, permission, goal, context: derivedContext,
+    tokenUsage: tokenUsageFromEvents(sorted), firstUserText, lastSeq,
+  }
 }
 
 /** Fallback title from the first human prompt. */

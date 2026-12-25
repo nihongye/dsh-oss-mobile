@@ -176,6 +176,63 @@ function contextText(context) {
   return `上下文 ${fmtTokens(pressure)} tokens`
 }
 
+/** Compact token count matching DSH Web's formatTokens (517 / 12.2K / 1.2M). */
+function fmtUsageTokens(value) {
+  const number = Number(value)
+  if (!Number.isFinite(number) || number < 0) return ''
+  const scaled = (candidate) => candidate >= 100
+    ? String(Math.round(candidate))
+    : String(Math.round(candidate * 10) / 10)
+  if (number < 1000) return String(Math.round(number))
+  if (number < 1000000) return `${scaled(number / 1000)}K`
+  return `${scaled(number / 1000000)}M`
+}
+
+function cacheHitText(usage) {
+  const cacheRead = Number(usage.cacheReadTokens) || 0
+  const cacheWrite = Number(usage.cacheWriteTokens) || 0
+  const uncached = Number(usage.uncachedInputTokens) || 0
+  const billed = cacheRead + cacheWrite + uncached
+  if (!(billed > 0)) return null
+  if (cacheRead >= billed) return '100'
+  const ratio = cacheRead / billed
+  const rounded = Math.round(ratio * 100)
+  if (rounded < 100) return String(rounded)
+  // Match DSH Web's honesty rule: a partial cache miss must not display 100%.
+  for (let places = 1; places <= 6; places += 1) {
+    const factor = 10 ** places
+    const floored = Math.floor(ratio * 100 * factor) / factor
+    const text = floored.toFixed(places).replace(/0+$/, '').replace(/\.$/, '')
+    if (Number(text) < 100) return text
+  }
+  return '99.999999'
+}
+
+function tokenUsageInfo(usage) {
+  if (!usage || typeof usage !== 'object') return null
+  const uncachedInputTokens = Number(usage.uncachedInputTokens) || 0
+  const outputTokens = Number(usage.outputTokens) || 0
+  const cacheReadTokens = Number(usage.cacheReadTokens) || 0
+  const cacheWriteTokens = Number(usage.cacheWriteTokens) || 0
+  const total = Number.isFinite(usage.totalTokens)
+    ? usage.totalTokens
+    : uncachedInputTokens + outputTokens + cacheReadTokens + cacheWriteTokens
+  if (!(total > 0)) return null
+  const computedHit = cacheHitText(usage)
+  const hit = computedHit !== null
+    ? computedHit
+    : Number.isFinite(usage.cacheHitPercent) ? String(usage.cacheHitPercent) : null
+  return { total, hit }
+}
+
+function tokenUsageText(usage) {
+  const info = tokenUsageInfo(usage)
+  if (!info) return ''
+  return info.hit === null
+    ? `累计 ${fmtUsageTokens(info.total)} tok`
+    : `累计 ${fmtUsageTokens(info.total)} tok · 缓存命中 ${info.hit}%`
+}
+
 /* ------------------------------------------------------------------ */
 /* Toasts                                                              */
 /* ------------------------------------------------------------------ */
@@ -1476,6 +1533,8 @@ function renderSessionCard(index, session) {
   if (session.permission?.currentValue) meta.push(h('span', { class: 'badge' }, permissionLabel(index, session.permission.currentValue)))
   const context = contextText(session.context)
   if (context) meta.push(h('span', { class: 'badge' }, context))
+  const usage = tokenUsageText(session.tokenUsage)
+  if (usage) meta.push(h('span', { class: 'badge' }, usage))
   meta.push(h('span', null, relTime(session.updatedAt)))
   return h('button', {
     type: 'button', class: 'session-card', key: session.id,
@@ -2200,6 +2259,7 @@ function renderSessionView(index, meta, data) {
       splitQueue(meta).pendingSteer.length > 0 ? h('span', { class: 'badge' }, `待下一步 ${splitQueue(meta).pendingSteer.length}`) : null,
       pending.length > 0 ? h('span', { class: 'badge pending' }, `待处理 ${pending.length}`) : null,
       contextText(meta.context) ? h('span', { class: 'badge' }, contextText(meta.context)) : null,
+      tokenUsageText(meta.tokenUsage) ? h('span', { class: 'badge' }, tokenUsageText(meta.tokenUsage)) : null,
       h('span', { id: 'session-time', class: 'small' }, relTime(meta.updatedAt)),
     ),
   )
@@ -2320,6 +2380,7 @@ function backgroundContentKey() {
       permission: meta.permission || null,
       goal: meta.goal || null,
       context: meta.context || null,
+      tokenUsage: meta.tokenUsage || null,
       queue: meta.queue || [],
       pending: meta.pending || [],
       artifacts: meta.artifacts || [],

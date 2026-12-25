@@ -2,7 +2,7 @@ process.env.DSH_HOME = '/tmp/dsh-oss-mobile-test-home'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { encryptJson, decryptJson, encryptBinary, decryptBinary, randomBytes } from '../lib/crypto.js'
-import { buildTimeline } from '../lib/timeline.js'
+import { buildTimeline, tokenUsageFromEvents, summarizeEvents } from '../lib/timeline.js'
 import { parseCredentialFile, resolveSettings } from '../lib/credential.js'
 import { Bridge } from '../lib/bridge.js'
 
@@ -106,6 +106,26 @@ test('credential file parser reads the text deployment format', async () => {
   } finally {
     await fs.promises.rm(dir, { recursive: true, force: true })
   }
+})
+
+test('cumulative token usage matches DSH Web buckets and cache-hit math', () => {
+  const events = [
+    { seq: 1, type: 'assistant/message', time: 10, data: { turn: 1, step: 1, usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 900 } } },
+    { seq: 2, type: 'assistant/message', time: 20, data: { turn: 1, step: 2, usage: { inputTokens: 200, outputTokens: 100, cacheReadTokens: 1800, cacheWriteTokens: 100 } } },
+    { seq: 3, type: 'assistant/attempt', time: 30, data: { turn: 1, step: 3, stream: [
+      { type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 50, outputTokens: 25, cacheReadTokens: 450 } } },
+    ] } },
+  ]
+  const usage = tokenUsageFromEvents(events)
+  assert.deepEqual(usage, {
+    uncachedInputTokens: 350,
+    outputTokens: 175,
+    cacheReadTokens: 3150,
+    cacheWriteTokens: 100,
+    totalTokens: 3775,
+    cacheHitPercent: 88,
+  })
+  assert.deepEqual(summarizeEvents(events).tokenUsage, usage)
 })
 
 test('workspace grouping exposes registry order, membership, archived and pinned ids', () => {

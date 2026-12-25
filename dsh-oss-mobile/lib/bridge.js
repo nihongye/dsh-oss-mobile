@@ -11,7 +11,7 @@ import {
   base64url, decryptBinary, decryptJson, encryptBinary, encryptJson, randomId, sha256Hex,
 } from './crypto.js'
 import { assumeRole, OssClient } from './oss.js'
-import { buildTimeline, fallbackTitle, summarizeEvents } from './timeline.js'
+import { buildTimeline, fallbackTitle, normalizeTokenUsage, summarizeEvents } from './timeline.js'
 import {
   resolveSettings, saveConfigPatch, rotatePairingKey, updateDeviceName, dataDir,
 } from './credential.js'
@@ -991,7 +991,7 @@ export class Bridge {
   }
 
   liveProjectionValues(session) {
-    const keys = ['title', 'goal', 'permissions', 'modelSelection', 'contextPressure', 'inbox']
+    const keys = ['title', 'goal', 'permissions', 'modelSelection', 'contextPressure', 'tokenUsage', 'inbox']
     try {
       const snapshot = this.ctx.sessionProjections.getProjections(session, keys)
       return snapshot.values || {}
@@ -1062,6 +1062,7 @@ export class Bridge {
       try { projectionValues = this.liveProjectionValues(live) } catch { projectionValues = {} }
     }
     const queue = this.queueFromInbox(projectionValues.inbox)
+    const projectedTokenUsage = normalizeTokenUsage(projectionValues.tokenUsage)
     const cacheKey = [
       summary.projections?.kind || 'none',
       summary.projections?.asOfSeq ?? -1,
@@ -1069,6 +1070,7 @@ export class Bridge {
       summary.running ? '1' : '0',
       summary.title ?? '',
       JSON.stringify(queue),
+      JSON.stringify(projectedTokenUsage),
     ].join(':')
     const cached = runtime.sessionCache.get(sessionId)
     if (cached && cached.cacheKey === cacheKey) return cached
@@ -1076,6 +1078,7 @@ export class Bridge {
     const events = await this.readEvents(runtime, sessionId)
     const timeline = buildTimeline(events)
     const meta = summarizeEvents(events)
+    const tokenUsage = projectedTokenUsage || meta.tokenUsage || null
     const activeTools = activeToolCallsFromEvents(events)
     const title = (typeof projectionValues.title === 'string' && projectionValues.title)
       || meta.title
@@ -1149,6 +1152,7 @@ export class Bridge {
       permission,
       goal,
       context,
+      tokenUsage,
       queue,
       activeTools,
       lastSeq: timeline.lastSeq,
@@ -1215,6 +1219,7 @@ export class Bridge {
           permission: entry.permission || null,
           goal: entry.goal || null,
           context: entry.context || null,
+          tokenUsage: entry.tokenUsage || null,
           pending,
           live,
           queue: entry.queue || [],
