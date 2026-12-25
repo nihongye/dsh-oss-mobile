@@ -21,6 +21,7 @@ export const inject = [
   'sessionProjections',
   'fs',
   'workingDirectory',
+  'workspaceRegistry',
 ]
 
 export const API_PREFIX = '/dsh-oss-mobile/api'
@@ -45,6 +46,9 @@ export function apply(ctx, config = {}) {
     bridge.markDirty()
   }
   ctx.on('session/event', (session, event) => bridge.handleSessionEvent(session, event))
+  ctx.on('domain/changed', (change) => {
+    if (change && change.domain === 'workspace') markDirty()
+  })
   ctx.on('agent/assistant-stream', (payload) => bridge.handleAssistantStream(payload))
   ctx.on('api-session/status', markDirty)
   ctx.on('api-session/added', markDirty)

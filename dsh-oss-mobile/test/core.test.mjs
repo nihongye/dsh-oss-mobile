@@ -56,6 +56,27 @@ test('timeline is event-ordered and process cards aggregate without leaking raw 
   assert.equal(serialized.includes('more hidden reasoning'), false)
 })
 
+test('assistant narration accompanying tool calls is preserved but tool args and reasoning are not', () => {
+  const events = [
+    { seq: 1, type: 'user/message', time: 100, data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '进展如何' }] } },
+    { seq: 2, type: 'assistant/message', time: 110, data: { turn: 1, step: 1, message: { role: 'assistant', content: [
+      { type: 'reasoning', text: 'private reasoning' },
+      { type: 'text', text: '核心玩法已完成，正在收尾联调。' },
+      { type: 'tool-call', id: 'c1', name: 'bash', arguments: '{"command":"secret"}' },
+    ] } } },
+    { seq: 3, type: 'tool/call', time: 111, data: { turn: 1, step: 1, callId: 'c1', name: 'bash', arguments: '{"command":"secret"}' } },
+    { seq: 4, type: 'tool/result', time: 112, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'secret result' }] } } },
+    { seq: 5, type: 'assistant/message', time: 120, data: { turn: 1, step: 2, message: { role: 'assistant', content: [{ type: 'text', text: '最终完成。' }] } } },
+  ]
+  const timeline = buildTimeline(events)
+  assert.deepEqual(timeline.items.map(item => item.type), ['user', 'assistant', 'process', 'assistant'])
+  assert.equal(timeline.items[1].text, '核心玩法已完成，正在收尾联调。')
+  assert.equal(timeline.items[3].text, '最终完成。')
+  const serialized = JSON.stringify(timeline)
+  assert.equal(serialized.includes('private reasoning'), false)
+  assert.equal(serialized.includes('secret'), false)
+})
+
 test('credential file parser reads the text deployment format', async () => {
   const fs = await import('node:fs')
   const os = await import('node:os')
@@ -85,6 +106,24 @@ test('credential file parser reads the text deployment format', async () => {
   } finally {
     await fs.promises.rm(dir, { recursive: true, force: true })
   }
+})
+
+test('workspace grouping exposes registry order, membership, archived and pinned ids', () => {
+  const registry = {
+    list: () => [
+      { id: 'w2', title: 'Second', path: '/b', sessionIds: ['s2'] },
+      { id: 'w1', title: 'First', path: '/a', sessionIds: ['s1', 'sX'] },
+    ],
+    archivedSessionIds: ['s9'],
+    pinnedSessionIds: ['s2'],
+  }
+  const bridge = new Bridge({ workspaceRegistry: registry }, {}, { pairingKey: randomBytes(32).toString('base64url') })
+  const state = bridge.readWorkspaceState()
+  assert.equal(state.available, true)
+  assert.deepEqual(state.workspaces.map(workspace => workspace.id), ['w2', 'w1'])
+  assert.deepEqual(state.workspaces[1].sessionIds, ['s1', 'sX'])
+  assert.deepEqual(state.archivedSessionIds, ['s9'])
+  assert.deepEqual(state.pinnedSessionIds, ['s2'])
 })
 
 test('approval race: phone answer wins, pushes one resolution, and deletes pending state', async () => {

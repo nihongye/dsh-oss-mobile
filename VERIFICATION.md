@@ -12,14 +12,16 @@ This is a sanitized technical verification summary. It intentionally omits local
 
 ## Verified behavior
 
-1. **Unit tests**: 17 tests pass via `npm test`, covering:
+1. **Unit tests**: 19 tests pass via `npm test`, covering:
    - AES-256-GCM JSON/binary envelopes and AAD binding;
    - event-ordered timeline and aggregate process cards without leaking raw reasoning, tool arguments or tool results;
    - text/JSON credential file parsing with dummy fixture data;
    - approval/question races (phone answer wins and settles local UI);
    - queue extraction, queued-send paths and `steerQueued`;
    - assistant-stream phase tracking;
-   - command dispatch and settings-client pending-UI settlement.
+   - command dispatch and settings-client pending-UI settlement;
+   - Assistant narration accompanying tool calls is preserved without leaking reasoning/tool arguments;
+   - Workspace registry order, membership, archived and pinned identities are projected for phone grouping.
 
 2. **Aliyun STS + OSS protocol**:
    - STS AssumeRole with a private bucket; bootstrap object public-read and all other objects private;
@@ -33,8 +35,10 @@ This is a sanitized technical verification summary. It intentionally omits local
    - slash-command candidates and command execution; file attachments and uploads;
    - new-session creation from the phone;
    - approval and question cards answered from the phone, with local pending UI settlement;
+   - session list grouped by Workspace in the desktop registry order, with ungrouped sessions last, archived sessions hidden, and collapsible group headers;
    - queued message display with `立即发送`; steering moves the item into the already-steering group;
    - live phase display (`thinking`, generating, preparing tool, executing tool) with tool names only;
+   - Assistant narration that accompanies tool calls is visible in the phone timeline (verified against a real steered answer), while tool arguments and reasoning remain absent;
    - artifact download and Service Worker/offline shell under HTTPS.
 
 4. **Android shell**:

@@ -48,6 +48,7 @@ const state = {
   queueBusy: new Set(),
   renderDeferred: false,
   contentKey: null,
+  collapsedGroups: new Set(),
 }
 
 /* ------------------------------------------------------------------ */
@@ -575,6 +576,7 @@ function resetRuntime() {
   state.queueBusy = new Set()
   state.renderDeferred = false
   state.contentKey = null
+  state.collapsedGroups = new Set()
   state.initializing = true
 }
 
@@ -1251,39 +1253,124 @@ function renderDeviceSheet() {
   )
 }
 
+function buildSessionGroups(index) {
+  if (!index || !Array.isArray(index.workspaces)) return null
+  const sessions = Array.isArray(index.sessions) ? index.sessions : []
+  const byId = new Map(sessions.map(session => [session.id, session]))
+  const pinnedOrder = new Map((index.pinnedSessionIds || []).map((id, position) => [String(id), position]))
+  const sortSessionIds = (ids) => {
+    const seen = new Set()
+    const members = []
+    for (const raw of ids || []) {
+      const id = String(raw)
+      if (seen.has(id)) continue
+      seen.add(id)
+      const session = byId.get(id)
+      if (session) members.push(session)
+    }
+    return members.sort((left, right) => {
+      const leftPinned = pinnedOrder.has(left.id)
+      const rightPinned = pinnedOrder.has(right.id)
+      if (leftPinned !== rightPinned) return leftPinned ? -1 : 1
+      if (leftPinned && rightPinned) return (pinnedOrder.get(left.id) ?? 0) - (pinnedOrder.get(right.id) ?? 0)
+      if ((right.updatedAt || 0) !== (left.updatedAt || 0)) return (right.updatedAt || 0) - (left.updatedAt || 0)
+      return left.id < right.id ? -1 : 1
+    })
+  }
+  const accounted = new Set()
+  const groups = []
+  for (const workspace of index.workspaces) {
+    const ids = Array.isArray(workspace.sessionIds) ? workspace.sessionIds : []
+    for (const id of ids) accounted.add(String(id))
+    groups.push({
+      id: `workspace:${workspace.id}`,
+      title: workspace.title || workspace.path || '工作区',
+      path: workspace.path || '',
+      sessions: sortSessionIds(ids),
+    })
+  }
+  const ungrouped = sessions.filter(session => !accounted.has(session.id))
+  if (ungrouped.length > 0) {
+    groups.push({
+      id: 'ungrouped',
+      title: '未分组',
+      path: '',
+      sessions: sortSessionIds(ungrouped.map(session => session.id)),
+    })
+  }
+  return groups
+}
+
+function toggleSessionGroup(groupId) {
+  if (state.collapsedGroups.has(groupId)) state.collapsedGroups.delete(groupId)
+  else state.collapsedGroups.add(groupId)
+  render()
+}
+
+function renderSessionCard(index, session) {
+  const meta = []
+  if (session.running) meta.push(h('span', { class: 'badge running' }, '● ' + runningLabel(session)))
+  if ((session.queue || []).length > 0) meta.push(h('span', { class: 'badge queue' }, `排队 ${session.queue.length}`))
+  if ((session.pending || []).length > 0) meta.push(h('span', { class: 'badge pending' }, `待处理 ${session.pending.length}`))
+  if (session.model) meta.push(h('span', { class: 'badge' }, `${session.model.provider}/${session.model.model}`))
+  if (session.permission?.currentValue) meta.push(h('span', { class: 'badge' }, permissionLabel(index, session.permission.currentValue)))
+  const context = contextText(session.context)
+  if (context) meta.push(h('span', { class: 'badge' }, context))
+  meta.push(h('span', null, relTime(session.updatedAt)))
+  return h('button', {
+    type: 'button', class: 'session-card', key: session.id,
+    onClick: () => openSession(session.id),
+  },
+    h('div', { class: 's-title' }, session.title || '新会话'),
+    h('div', { class: 's-meta' }, meta),
+    session.goal?.objective
+      ? h('div', { class: 's-goal' }, `目标 · ${goalPhaseLabel(session.goal.phase)} · ${session.goal.objective}`)
+      : null,
+  )
+}
+
 function renderSessionList(index) {
   const sessions = index.sessions || []
-  return h('div', null,
-    h('div', { class: 'list-head' },
-      h('h2', null, '会话'),
-      h('div', { class: 'row' },
-        h('span', { class: 'small' }, `${sessions.length} 个会话`),
-        h('button', { id: 'new-session-btn', type: 'button', class: 'chip-btn', onClick: openNewSession }, '＋ 新会话'),
-      ),
+  const head = h('div', { class: 'list-head' },
+    h('h2', null, '会话'),
+    h('div', { class: 'row' },
+      h('span', { class: 'small' }, `${sessions.length} 个会话`),
+      h('button', { id: 'new-session-btn', type: 'button', class: 'chip-btn', onClick: openNewSession }, '＋ 新会话'),
     ),
-    sessions.length === 0
-      ? h('div', { class: 'empty' }, '电脑端还没有可展示的会话。在 DSH 中新建会话并发送一条消息后，这里会自动出现。')
-      : h('div', { class: 'session-list' }, sessions.map(session => {
-          const meta = []
-          if (session.running) meta.push(h('span', { class: 'badge running' }, '● ' + runningLabel(session)))
-          if ((session.queue || []).length > 0) meta.push(h('span', { class: 'badge queue' }, `排队 ${session.queue.length}`))
-          if ((session.pending || []).length > 0) meta.push(h('span', { class: 'badge pending' }, `待处理 ${session.pending.length}`))
-          if (session.model) meta.push(h('span', { class: 'badge' }, `${session.model.provider}/${session.model.model}`))
-          if (session.permission?.currentValue) meta.push(h('span', { class: 'badge' }, permissionLabel(index, session.permission.currentValue)))
-          const context = contextText(session.context)
-          if (context) meta.push(h('span', { class: 'badge' }, context))
-          meta.push(h('span', null, relTime(session.updatedAt)))
-          return h('button', {
-            type: 'button', class: 'session-card', key: session.id,
-            onClick: () => openSession(session.id),
-          },
-            h('div', { class: 's-title' }, session.title || '新会话'),
-            h('div', { class: 's-meta' }, meta),
-            session.goal?.objective
-              ? h('div', { class: 's-goal' }, `目标 · ${goalPhaseLabel(session.goal.phase)} · ${session.goal.objective}`)
-              : null,
-          )
-        })),
+  )
+  if (sessions.length === 0) {
+    return h('div', null,
+      head,
+      h('div', { class: 'empty' }, '电脑端还没有可展示的会话。在 DSH 中新建会话并发送一条消息后，这里会自动出现。'),
+    )
+  }
+  const groups = buildSessionGroups(index)
+  if (!groups) {
+    return h('div', null,
+      head,
+      h('div', { class: 'session-list' }, sessions.map(session => renderSessionCard(index, session))),
+    )
+  }
+  return h('div', null,
+    head,
+    h('div', { class: 'session-groups' }, groups.map(group => {
+      const collapsed = state.collapsedGroups.has(group.id)
+      return h('section', { class: 'session-group', key: group.id },
+        h('button', {
+          type: 'button', class: 'group-head', 'aria-expanded': collapsed ? 'false' : 'true',
+          onClick: () => toggleSessionGroup(group.id),
+        },
+          h('span', { class: 'group-chevron', 'aria-hidden': 'true' }, collapsed ? '▸' : '▾'),
+          h('span', { class: 'group-title' }, group.title),
+          h('span', { class: 'group-count' }, String(group.sessions.length)),
+        ),
+        collapsed
+          ? null
+          : group.sessions.length > 0
+            ? h('div', { class: 'session-list' }, group.sessions.map(session => renderSessionCard(index, session)))
+            : h('div', { class: 'empty group-empty' }, '暂无会话'),
+      )
+    })),
   )
 }
 

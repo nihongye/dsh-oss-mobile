@@ -870,6 +870,27 @@ export class Bridge {
     if (runtime.publishTimer.unref) runtime.publishTimer.unref()
   }
 
+  readWorkspaceState() {
+    const registry = this.ctx.workspaceRegistry
+    if (!registry) return { available: false, workspaces: [], archivedSessionIds: [], pinnedSessionIds: [] }
+    try {
+      return {
+        available: true,
+        workspaces: registry.list().map(workspace => ({
+          id: String(workspace.id),
+          title: workspace.title || '',
+          path: workspace.path || '',
+          sessionIds: Array.from(workspace.sessionIds || [], id => String(id)),
+        })),
+        archivedSessionIds: Array.from(registry.archivedSessionIds || [], id => String(id)),
+        pinnedSessionIds: Array.from(registry.pinnedSessionIds || [], id => String(id)),
+      }
+    } catch (error) {
+      this.logWarn('[dsh-oss-mobile] workspace registry read failed:', errorMessage(error))
+      return { available: false, workspaces: [], archivedSessionIds: [], pinnedSessionIds: [] }
+    }
+  }
+
   async syncCatalogs(runtime) {
     if (!runtime.catalogsDirty && runtime.catalogs) return runtime.catalogs
     const ctx = this.ctx
@@ -1146,10 +1167,13 @@ export class Bridge {
     try {
       await this.ensureSts(runtime, false)
       const catalogs = await this.syncCatalogs(runtime)
+      const workspaceState = this.readWorkspaceState()
+      const archivedSessionIds = new Set(workspaceState.archivedSessionIds)
       const listed = await this.ctx.sessionController.list({}, runtime.abort.signal)
       const summaries = (listed?.items || [])
         .filter(summary => summary.origin !== 'subagent')
         .filter(summary => !summary.blank || summary.running)
+        .filter(summary => !archivedSessionIds.has(String(summary.sessionId)))
         .sort((left, right) => (right.updatedAt || 0) - (left.updatedAt || 0))
         .slice(0, MAX_SESSIONS)
 
@@ -1209,6 +1233,11 @@ export class Bridge {
         },
         catalogs,
         sessions: indexSessions,
+        ...(workspaceState.available ? {
+          workspaces: workspaceState.workspaces,
+          archivedSessionIds: workspaceState.archivedSessionIds,
+          pinnedSessionIds: workspaceState.pinnedSessionIds,
+        } : {}),
         commandResults: this.commandResults.slice(-MAX_COMMAND_RESULTS),
       }
       const contentHash = sha256Hex(JSON.stringify(content))

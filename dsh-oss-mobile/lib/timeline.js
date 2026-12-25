@@ -185,23 +185,46 @@ export function buildTimeline(events) {
         const hasToolCall = Array.isArray(blocks) && blocks.some(block => block && block.type === 'tool-call')
         const text = textFromBlocks(blocks)
         const stats = reasoningStatsFromMessage(blocks)
-        if (stats.segments > 0) {
-          const current = ensureActivity(event)
-          touch(current, event)
+        const addStats = (current) => {
           if (typeof data.turn === 'number' && typeof data.step === 'number') {
             current.stepKeys.add(`${data.turn}:${data.step}`)
           }
-          current.thinkingSegments += stats.segments
-          current.thinkingChars += stats.chars
+          if (stats.segments > 0) {
+            current.thinkingSegments += stats.segments
+            current.thinkingChars += stats.chars
+          }
         }
         if (hasToolCall) {
-          const current = ensureActivity(event)
-          touch(current, event)
-          if (typeof data.turn === 'number' && typeof data.step === 'number') {
-            current.stepKeys.add(`${data.turn}:${data.step}`)
+          if (text !== '') {
+            // A short narration can accompany tool calls in the same Assistant
+            // message (for example an answer steered into a running turn).
+            // Keep the visible text, then group the following tool calls under
+            // a process card that comes after it.
+            flushActivity(activity, items)
+            activity = null
+            items.push({
+              type: 'assistant',
+              seq: event.seq,
+              time: event.time,
+              text,
+              interrupted: data.interrupted === true || undefined,
+            })
+            const current = ensureActivity(event)
+            touch(current, event)
+            addStats(current)
+            current.sawAssistant = true
+          } else {
+            const current = ensureActivity(event)
+            touch(current, event)
+            addStats(current)
+            current.sawAssistant = true
           }
-          current.sawAssistant = true
         } else if (text !== '') {
+          if (stats.segments > 0) {
+            const current = ensureActivity(event)
+            touch(current, event)
+            addStats(current)
+          }
           flushActivity(activity, items)
           activity = null
           items.push({
@@ -214,9 +237,7 @@ export function buildTimeline(events) {
         } else {
           const current = ensureActivity(event)
           touch(current, event)
-          if (typeof data.turn === 'number' && typeof data.step === 'number') {
-            current.stepKeys.add(`${data.turn}:${data.step}`)
-          }
+          addStats(current)
           current.sawAssistant = true
         }
         break
