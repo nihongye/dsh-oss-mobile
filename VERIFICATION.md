@@ -40,7 +40,7 @@ This is a sanitized technical verification summary. It intentionally omits local
    - new-session creation from the phone;
    - approval and question cards answered from the phone, with local pending UI settlement;
    - session list grouped by Workspace in the desktop registry order, with ungrouped sessions last, archived sessions hidden, and collapsible group headers;
-   - sticky topbar and a compact two-row session header remain pinned while scrolling (title/time row + one-line horizontally scrollable badges row);
+   - the list view keeps the topbar; entering a session/new-session view hides it and moves the green online/offline indicator into the title row, with the compact two-row header pinned at top 0 while scrolling (title/time row + one-line horizontally scrollable badges row);
    - model, permission and attach controls are compact icon buttons sharing one row with send/stop (matching the desktop composer tool row); tapping the model/permission icon opens an option sheet that shows the real current model/effort/permission (checkmark + “当前：…” line) from live session metadata, with no stale controls left in the session panel;
    - cumulative token usage and cache-hit rate displayed in session cards and the session header, matching the desktop UsagePill aggregate;
    - queued message display with `立即发送`; steering moves the item into the already-steering group;

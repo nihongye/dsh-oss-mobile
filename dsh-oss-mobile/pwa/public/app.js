@@ -1474,9 +1474,21 @@ function connectionClass() {
   return ''
 }
 
+function connectionLabel() {
+  return state.connected === true ? '在线' : state.connected === false ? '离线' : '连接中'
+}
+
+function sessionOnlineNode() {
+  const label = connectionLabel()
+  return h('span', { class: 'session-online', title: label, 'aria-label': label },
+    h('span', { class: `conn-dot ${connectionClass()}`, 'aria-hidden': 'true' }),
+    h('span', null, label),
+  )
+}
+
 function renderTopbar() {
   const pairing = currentPairing()
-  const connLabel = state.connected === true ? '在线' : state.connected === false ? '离线' : '连接中'
+  const connLabel = connectionLabel()
   return h('header', { class: 'topbar' },
     h('span', { class: `conn-dot ${connectionClass()}`, role: 'img', 'aria-label': connLabel }),
     h('span', { class: 'conn-text' }, connLabel),
@@ -2475,6 +2487,7 @@ function renderSessionView(index, meta, data) {
         'aria-label': '返回会话列表', title: '返回会话列表',
       }, '‹'),
       h('div', { class: 's-name', title: meta.title || data?.title || '会话' }, meta.title || data?.title || '会话'),
+      sessionOnlineNode(),
       h('span', { id: 'session-time', class: 'small s-time' }, relTime(meta.updatedAt)),
     ),
     h('div', { class: 'row session-meta-row' },
@@ -2531,6 +2544,7 @@ function renderNewSessionView() {
         'aria-label': '返回会话列表', title: '返回会话列表',
       }, '‹'),
       h('div', { class: 's-name' }, '新会话'),
+      sessionOnlineNode(),
     ),
     h('div', { class: 'row session-meta-row' },
       h('span', { class: 'badge' }, '发送第一条消息后创建'),
@@ -2613,6 +2627,7 @@ function backgroundContentKey() {
       goal: meta.goal || null,
       context: meta.context || null,
       tokenUsage: meta.tokenUsage || null,
+      connected: state.connected === true ? '1' : state.connected === false ? '0' : '',
       queue: meta.queue || [],
       pending: meta.pending || [],
       artifacts: meta.artifacts || [],
@@ -2684,13 +2699,14 @@ function render(force = true) {
     : ''
   if (activePendingKey && activePendingKey !== state.lastPendingKey) state.forceScrollToPending = true
   state.lastPendingKey = activePendingKey
-  regions.topbar.replaceChildren(renderTopbar())
-  const topbarHeight = regions.topbar.getBoundingClientRect().height
-  if (topbarHeight > 0) {
-    const value = `${Math.round(topbarHeight)}px`
-    if (document.documentElement.style.getPropertyValue('--topbar-height') !== value) {
-      document.documentElement.style.setProperty('--topbar-height', value)
-    }
+  const hideTopbar = state.view === 'session' || state.view === 'new'
+  regions.topbar.hidden = hideTopbar
+  if (hideTopbar) regions.topbar.replaceChildren()
+  else regions.topbar.replaceChildren(renderTopbar())
+  const topbarHeight = hideTopbar ? 0 : regions.topbar.getBoundingClientRect().height
+  const topbarValue = `${Math.round(topbarHeight)}px`
+  if (document.documentElement.style.getPropertyValue('--topbar-height') !== topbarValue) {
+    document.documentElement.style.setProperty('--topbar-height', topbarValue)
   }
   if (state.error && currentPairing()) {
     regions.banner.replaceChildren(h('div', { class: 'banner' },

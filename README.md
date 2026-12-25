@@ -47,7 +47,7 @@ The fine-grained RAM setup (RAM user + role + trust policy + scoped OSS policy +
 
 If you prefer to provide credentials manually, the wizard still accepts a credential file path and RoleArn/Bucket/Region/Endpoint/Prefix fields.
 
-The phone can browse sessions grouped by DSH Workspaces (matching the default desktop sidebar grouping and order), see cumulative token usage/cache-hit statistics, collapse groups, follow the live timeline including Assistant narration, answer approvals/questions, change model/permission mode, upload files, use `/` commands, view queued messages, and preview or download presented artifacts (images, text/Markdown/Code, and sandboxed HTML) with in-preview zoom controls and pinch zoom. See [`dsh-oss-mobile/README.md`](dsh-oss-mobile/README.md) for the full protocol and limitation list.
+The phone's session view hides the list topbar (moving the online indicator into the title row) for more content space. It can browse sessions grouped by DSH Workspaces (matching the default desktop sidebar grouping and order), see cumulative token usage/cache-hit statistics, collapse groups, follow the live timeline including Assistant narration, answer approvals/questions, change model/permission mode, upload files, use `/` commands, view queued messages, and preview or download presented artifacts (images, text/Markdown/Code, and sandboxed HTML) with in-preview zoom controls and pinch zoom. See [`dsh-oss-mobile/README.md`](dsh-oss-mobile/README.md) for the full protocol and limitation list.
 
 ### Android app (optional)
 
