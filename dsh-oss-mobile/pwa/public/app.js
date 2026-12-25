@@ -248,6 +248,11 @@ function tokenUsageText(usage) {
     : `累计 ${fmtUsageTokens(info.total)} tok · 缓存命中 ${info.hit}%`
 }
 
+function tokenUsageShortText(usage) {
+  const info = tokenUsageInfo(usage)
+  return info ? `累计 ${fmtUsageTokens(info.total)} tok` : ''
+}
+
 /* ------------------------------------------------------------------ */
 /* Toasts                                                              */
 /* ------------------------------------------------------------------ */
@@ -1206,7 +1211,7 @@ async function openArtifactPreview(artifact) {
   if (state.artifactPreview?.url) {
     try { URL.revokeObjectURL(state.artifactPreview.url) } catch { /* ignore */ }
   }
-  const preview = { artifact, kind, status: 'loading', url: null, text: '', truncated: false, unsupported: false, error: '' }
+  const preview = { artifact, kind, status: 'loading', url: null, text: '', truncated: false, unsupported: false, error: '', zoom: 1 }
   state.artifactPreview = preview
   render()
   try {
@@ -1249,7 +1254,66 @@ async function openArtifactPreview(artifact) {
   }
 }
 
+let artifactPinch = null
+
+function artifactImageStyle(zoom) {
+  if (!(zoom > 1)) return { maxWidth: '100%', width: 'auto', margin: '0 auto' }
+  return { maxWidth: 'none', width: `${zoom * 100}%`, margin: '0' }
+}
+
+function applyArtifactZoom() {
+  const preview = state.artifactPreview
+  if (!preview) return
+  const zoom = Math.max(1, Math.min(4, Number(preview.zoom) || 1))
+  preview.zoom = zoom
+  const image = document.getElementById('artifact-preview-image')
+  if (image) Object.assign(image.style, artifactImageStyle(zoom))
+  const zoomable = document.querySelector('[data-preview-zoomable]')
+  if (zoomable) zoomable.style.zoom = String(zoom)
+  const label = document.getElementById('artifact-preview-zoom-label')
+  if (label) label.textContent = `${Math.round(zoom * 100)}%`
+  const out = document.getElementById('artifact-preview-zoom-out')
+  if (out) out.disabled = zoom <= 1
+  const reset = document.getElementById('artifact-preview-zoom-reset')
+  if (reset) reset.disabled = zoom <= 1
+}
+
+function setArtifactPreviewZoom(value) {
+  if (!state.artifactPreview) return
+  const next = Math.max(1, Math.min(4, Math.round(Number(value) * 100) / 100))
+  if (!Number.isFinite(next) || next === state.artifactPreview.zoom) return
+  state.artifactPreview.zoom = next
+  applyArtifactZoom()
+}
+
+function touchDistance(touches) {
+  const dx = touches[0].clientX - touches[1].clientX
+  const dy = touches[0].clientY - touches[1].clientY
+  return Math.hypot(dx, dy)
+}
+
+function handlePreviewTouchStart(event) {
+  if (!state.artifactPreview || event.touches.length !== 2) return
+  artifactPinch = { distance: Math.max(1, touchDistance(event.touches)), zoom: state.artifactPreview.zoom || 1 }
+}
+
+function handlePreviewTouchMove(event) {
+  if (!artifactPinch || event.touches.length !== 2) return
+  const distance = Math.max(1, touchDistance(event.touches))
+  event.preventDefault()
+  setArtifactPreviewZoom(artifactPinch.zoom * (distance / artifactPinch.distance))
+}
+
+function handlePreviewTouchEnd(event) {
+  if (event.touches.length < 2) artifactPinch = null
+}
+
+function canZoomPreview(preview) {
+  return preview.status === 'ready' && !preview.unsupported
+}
+
 function renderArtifactPreview() {
+
   const preview = state.artifactPreview
   if (!preview) return null
   const artifact = preview.artifact
@@ -1264,14 +1328,20 @@ function renderArtifactPreview() {
     )
   } else if (preview.kind === 'image' && preview.url) {
     body = h('div', { class: 'artifact-preview-image-wrap' },
-      h('img', { src: preview.url, alt: artifact.name || '图片产物', class: 'artifact-preview-image' }),
+      h('img', {
+        id: 'artifact-preview-image', src: preview.url, alt: artifact.name || '图片产物',
+        class: 'artifact-preview-image', style: artifactImageStyle(preview.zoom || 1),
+      }),
     )
   } else if (preview.unsupported) {
     body = h('div', { class: 'artifact-preview-state' },
       h('div', null, 'HTML 文件超过 3 MB，不支持直接预览，请下载查看。'),
     )
   } else if (preview.kind === 'html' && preview.url) {
-    body = h('div', { class: 'artifact-preview-html-wrap' },
+    body = h('div', {
+      class: 'artifact-preview-html-wrap', 'data-preview-zoomable': 'true',
+      style: { zoom: String(preview.zoom || 1) },
+    },
       h('iframe', {
         class: 'artifact-preview-frame',
         src: preview.url,
@@ -1283,7 +1353,10 @@ function renderArtifactPreview() {
     )
   } else {
     const markdown = preview.kind === 'text' && (mime === 'text/markdown' || /\.md$/i.test(artifact.name || '') || /\.markdown$/i.test(artifact.name || ''))
-    body = h('div', { class: 'artifact-preview-text-wrap' },
+    body = h('div', {
+      class: 'artifact-preview-text-wrap', 'data-preview-zoomable': 'true',
+      style: { zoom: String(preview.zoom || 1) },
+    },
       preview.truncated
         ? h('div', { class: 'artifact-preview-note' }, '文件较大，仅预览前 512 KiB。下载可查看完整内容。')
         : null,
@@ -1307,7 +1380,32 @@ function renderArtifactPreview() {
         h('button', { type: 'button', class: 'chip-btn', onClick: () => { void downloadArtifact(artifact) } }, '下载'),
         h('button', { type: 'button', class: 'chip-btn', 'aria-label': '关闭预览', onClick: closeArtifactPreview }, '关闭'),
       ),
-      h('div', { class: `artifact-preview-body artifact-preview-body-${preview.kind}` }, body),
+      h('div', {
+        class: `artifact-preview-body artifact-preview-body-${preview.kind}`,
+        onTouchstart: handlePreviewTouchStart,
+        onTouchmove: handlePreviewTouchMove,
+        onTouchend: handlePreviewTouchEnd,
+        onTouchcancel: handlePreviewTouchEnd,
+      }, body),
+      canZoomPreview(preview)
+        ? h('div', { class: 'artifact-preview-zoom-bar' },
+            h('button', {
+              id: 'artifact-preview-zoom-out', type: 'button', class: 'zoom-btn', 'aria-label': '缩小预览',
+              disabled: (preview.zoom || 1) <= 1,
+              onClick: () => { setArtifactPreviewZoom((state.artifactPreview?.zoom || 1) - 0.25) },
+            }, '−'),
+            h('span', { id: 'artifact-preview-zoom-label', class: 'zoom-label' }, `${Math.round((preview.zoom || 1) * 100)}%`),
+            h('button', {
+              id: 'artifact-preview-zoom-in', type: 'button', class: 'zoom-btn', 'aria-label': '放大预览',
+              onClick: () => { setArtifactPreviewZoom((state.artifactPreview?.zoom || 1) + 0.25) },
+            }, '＋'),
+            h('button', {
+              id: 'artifact-preview-zoom-reset', type: 'button', class: 'zoom-btn',
+              disabled: (preview.zoom || 1) <= 1,
+              onClick: () => { setArtifactPreviewZoom(1) },
+            }, '重置'),
+          )
+        : null,
     ),
   )
 }
@@ -2376,9 +2474,10 @@ function renderSessionView(index, meta, data) {
         id: 'back-to-list', type: 'button', class: 'back', onClick: backToList,
         'aria-label': '返回会话列表', title: '返回会话列表',
       }, '‹'),
-      h('div', { class: 's-name' }, meta.title || data?.title || '会话'),
+      h('div', { class: 's-name', title: meta.title || data?.title || '会话' }, meta.title || data?.title || '会话'),
+      h('span', { id: 'session-time', class: 'small s-time' }, relTime(meta.updatedAt)),
     ),
-    h('div', { class: 'row', style: { marginTop: '4px' } },
+    h('div', { class: 'row session-meta-row' },
       h('span', {
         id: 'session-live-badge',
         class: meta.running ? 'badge running' : 'badge',
@@ -2387,8 +2486,9 @@ function renderSessionView(index, meta, data) {
       splitQueue(meta).pendingSteer.length > 0 ? h('span', { class: 'badge' }, `待下一步 ${splitQueue(meta).pendingSteer.length}`) : null,
       pending.length > 0 ? h('span', { class: 'badge pending' }, `待处理 ${pending.length}`) : null,
       contextText(meta.context) ? h('span', { class: 'badge' }, contextText(meta.context)) : null,
-      tokenUsageText(meta.tokenUsage) ? h('span', { class: 'badge' }, tokenUsageText(meta.tokenUsage)) : null,
-      h('span', { id: 'session-time', class: 'small' }, relTime(meta.updatedAt)),
+      tokenUsageShortText(meta.tokenUsage)
+        ? h('span', { class: 'badge', title: tokenUsageText(meta.tokenUsage) }, tokenUsageShortText(meta.tokenUsage))
+        : null,
     ),
   )
   const panel = goal?.objective
@@ -2432,7 +2532,7 @@ function renderNewSessionView() {
       }, '‹'),
       h('div', { class: 's-name' }, '新会话'),
     ),
-    h('div', { class: 'row', style: { marginTop: '4px' } },
+    h('div', { class: 'row session-meta-row' },
       h('span', { class: 'badge' }, '发送第一条消息后创建'),
     ),
   )

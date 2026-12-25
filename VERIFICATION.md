@@ -40,7 +40,7 @@ This is a sanitized technical verification summary. It intentionally omits local
    - new-session creation from the phone;
    - approval and question cards answered from the phone, with local pending UI settlement;
    - session list grouped by Workspace in the desktop registry order, with ungrouped sessions last, archived sessions hidden, and collapsible group headers;
-   - sticky topbar and a compact session header remain pinned while scrolling;
+   - sticky topbar and a compact two-row session header remain pinned while scrolling (title/time row + one-line horizontally scrollable badges row);
    - model, permission and attach controls are compact icon buttons sharing one row with send/stop (matching the desktop composer tool row); tapping the model/permission icon opens an option sheet that shows the real current model/effort/permission (checkmark + “当前：…” line) from live session metadata, with no stale controls left in the session panel;
    - cumulative token usage and cache-hit rate displayed in session cards and the session header, matching the desktop UsagePill aggregate;
    - queued message display with `立即发送`; steering moves the item into the already-steering group;
@@ -48,6 +48,7 @@ This is a sanitized technical verification summary. It intentionally omits local
    - Assistant narration that accompanies tool calls is visible in the phone timeline (verified against a real steered answer), while tool arguments and reasoning remain absent;
    - artifact download and Service Worker/offline shell under HTTPS;
    - artifact preview: Markdown, CSV/text, SVG and PNG images, and a 752 KiB HTML artifact rendered in a sandboxed (no same-origin) iframe; preview DOM survived background polling and all previews could be closed and reopened. HTML previews over 3 MiB show an explicit unsupported message instead of a truncated page.
+   - preview zoom controls (25% steps, reset, up to 400%) plus two-finger pinch: image zoomed to 150% became horizontally scrollable, HTML/text content zoomed with `zoom` and retained zoom across polling; zoom bar is present for image/text/HTML previews.
 
 4. **Android shell**:
    - targets API 37 (minSdk 24), installs and launches on an Android 17 device;
