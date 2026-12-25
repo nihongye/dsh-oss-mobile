@@ -620,11 +620,12 @@ export class Bridge {
       const cors = await client.getBucketCors()
       if (!cors.exists || cors.rules.length === 0) throw new Error('Bucket 未配置 CORS 规则，手机 PWA 无法跨域访问 OSS')
       const pwaOrigin = new URL(this.pwaUrl(settings)).origin
+      const appOrigin = 'https://appassets.local'
       const requiredMethods = ['GET', 'PUT', 'DELETE']
       const requiredHeaders = ['x-oss-date', 'x-oss-security-token', 'authorization', 'content-type']
       const problems = []
       for (const rule of cors.rules) {
-        const originOk = rule.allowedOrigins.some(origin => origin === '*' || origin === pwaOrigin || origin === 'http://*')
+        const originOk = rule.allowedOrigins.some(origin => origin === '*' || origin === 'http://*' || origin === appOrigin || origin === pwaOrigin)
         const methodsOk = requiredMethods.every(method => rule.allowedMethods.includes(method))
         const headersOk = rule.allowedHeaders.includes('*')
           || requiredHeaders.every(header => rule.allowedHeaders.map(item => item.toLowerCase()).includes(header))
@@ -632,7 +633,7 @@ export class Bridge {
         if (originOk && methodsOk && headersOk && exposeOk) {
           return `CORS 规则满足要求（Origin ${rule.allowedOrigins.join(', ')}；Methods ${rule.allowedMethods.join(', ')}；Expose ETag）`
         }
-        if (!originOk) problems.push(`不允许来源 ${pwaOrigin}`)
+        if (!originOk) problems.push(`不允许来源 ${appOrigin}（或 ${pwaOrigin}）`)
         if (!methodsOk) problems.push(`缺少方法 ${requiredMethods.filter(m => !rule.allowedMethods.includes(m)).join('/')}`)
         if (!headersOk) problems.push('未允许所需请求头')
         if (!exposeOk) problems.push('未暴露 ETag')

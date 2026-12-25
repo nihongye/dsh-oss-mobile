@@ -1,0 +1,204 @@
+# DSH OSS Mobile — Architecture and Implementation
+
+This document describes how the DSH Host plugin, Aliyun OSS transport and Android app fit together. It is intentionally sanitized: no account IDs, bucket names, device IDs, pairing keys or host paths are included.
+
+## 1. Goals and non-goals
+
+**Goals**
+
+- Let a phone operate DSH sessions while the phone may be on a different network from the computer.
+- Keep all application content end-to-end encrypted. Aliyun OSS is an untrusted transport.
+- Give the Host the only long-lived OSS credentials; the phone receives short-lived STS credentials.
+- Keep the Android app self-contained: UI assets are bundled in the APK, and the app talks directly to OSS.
+- Avoid sending raw tool arguments, tool results or reasoning text to the phone.
+
+**Non-goals**
+
+- Real-time token streaming to the phone (the phone receives phase/status updates and settled content).
+- A multi-tenant hosted service or web-based phone distribution. The supported phone client is the Android app.
+- Exactly-once command execution across arbitrary crashes.
+- Server-side search or session editing; the phone is a client of DSH sessions.
+
+## 2. Components and data flow
+
+```text
+┌──────────────────────────┐        ┌────────────────────────────────┐
+│ DSH Web Host             │        │ Android app (WebView)          │
+│  - Host plugin           │        │  - bundled UI assets           │
+│  - Settings page         │        │  - encrypted OSS requests      │
+│  - Bridge runtime        │        │  - local pairing/key storage   │
+│  - Bridge watcher / STS  │        │                                │
+└────────────┬─────────────┘        └───────────────┬────────────────┘
+             │ HTTPS                                │ HTTPS
+             │                                      │
+             ▼                                      ▼
+      ┌─────────────────────────────────────────────────────┐
+      │ Aliyun OSS bucket (private)                         │
+      │  <prefix>/<deviceId>/bootstrap.json  (public-read,  │
+      │                                       encrypted)    │
+      │  <prefix>/<deviceId>/index.json       (private)     │
+      │  <prefix>/<deviceId>/sessions/*.json  (private)     │
+      │  <prefix>/<deviceId>/commands/*.json  (private)     │
+      │  <prefix>/<deviceId>/uploads/*        (private)     │
+      │  <prefix>/<deviceId>/artifacts/*      (private)     │
+      └─────────────────────────────────────────────────────┘
+             ▲                                      ▲
+             │ STS AssumeRole (RAM user)            │ short-lived STS
+             │                                      │ via bootstrap
+      ┌──────┴──────────────────────────────────────┴───────┐
+      │ Aliyun RAM/STS                                       │
+      └──────────────────────────────────────────────────────┘
+```
+
+The phone never talks to the computer directly. It reads encrypted state from OSS, writes encrypted commands/uploads to OSS, and the Host polls/processes them. The DSH Host is the only writer of `index.json` and session objects.
+
+## 3. Repository modules
+
+### Host bundle (`dsh-oss-mobile/`)
+
+- `index.js` — registers the DSH plugin, injects required services, mounts HTTP routes under `/dsh-oss-mobile/api`, and subscribes to session/agent/workspace events.
+- `lib/bridge.js` — bridge runtime: OSS client and STS lifecycle, index/session publishing, command polling and execution, approvals/questions resolution, queue/live/token/workspace projections, artifact upload, bootstrap refresh.
+- `lib/timeline.js` — pure projections: `buildTimeline`, `summarizeEvents`, `tokenUsageFromEvents`/`normalizeTokenUsage`; safe mobile-oriented timeline; process-card aggregation.
+- `lib/oss.js` — Aliyun STS `AssumeRole` and OSS REST operations with signing, list, get/put/delete, conditional ETag requests and CORS lookup.
+- `lib/crypto.js` — AES-256-GCM JSON/binary envelopes with AAD binding.
+- `lib/credential.js` — credential file/text parsing, private state/credential storage, settings resolution, pairing-key rotation.
+- `lib/qr.js` / `lib/util.js` — QR SVG generation, MIME guessing, LAN helper utilities.
+- `client.js` — DSH Web Client settings page (`OSS 手机桥`), one-click JSON import, pairing QR/link, connection tests, and local pending-card settlement poller.
+- `pwa/public/` — browser UI source bundled into the Android WebView assets (no separate build step).
+
+### Android shell (`android/`)
+
+- `MainActivity.java` — single WebView activity. Intercepts `https://appassets.local/*` and serves bundled assets with correct MIME types and no-store headers; disables WebView caching; handles Android back, external links, file chooser, and artifact downloads.
+- `AndroidManifest.xml` — target SDK 37, min SDK 24, launcher activity, INTERNET permission.
+- `build.sh` — copies `dsh-oss-mobile/pwa/public` into `assets/www` (excluding any downloadable APK), compiles resources with `aapt2`, Java with `javac`, dexes with `d8`, aligns with `zipalign`, signs with a local debug key and emits `DSH-Mobile.apk`.
+- `dist/DSH-Mobile.apk` (repository root) — distributable build; also attached to GitHub Releases.
+
+### Provisioner (`scripts/aliyun-oneclick.sh`)
+
+Creates the fixed-name RAM user (`dshossmobile`), role (`dshossrole`), trust policy, user `sts:AssumeRole` policy, role runtime OSS policy, AccessKey, private Bucket and CORS rule. During OSS setup it temporarily attaches `AliyunOSSFullAccess` to the new user, then detaches it before printing credentials. It never removes unrelated assets or policies. The script outputs a JSON credential block that the settings page accepts via **一键凭证 JSON**.
+
+## 4. Authorization and pairing
+
+### RAM/STS topology
+
+1. A RAM user with a long-lived AccessKey exists on the Host.
+2. The user has `sts:AssumeRole` on a role in the same account.
+3. The role trust policy permits that RAM user to assume it.
+4. The role has a scoped OSS policy for the bucket/prefix (List/Get/Put/Delete, object ACL, bucket CORS read).
+5. The Host calls `AssumeRole` with a 3600-second session.
+6. The bootstrap object is encrypted with the pairing key and uploaded with object ACL `public-read`; the bucket itself stays private.
+
+The Host refreshes STS when remaining validity is under 15 minutes and rewrites `bootstrap.json` immediately after refresh. The Android app refreshes its cached STS when remaining validity is under 2 minutes or an OSS request returns 403.
+
+### Pairing
+
+- The pairing link/QR contains the bootstrap URL, a 32-byte AES-256-GCM pairing key, device ID/name and related bootstrap metadata.
+- The app stores pairings in its own local storage. Multiple phones can use the same pairing link; rotating the key invalidates all old links.
+- The app can pair by pasted link or by picking a QR image through the Android file chooser. There is no in-app live camera scanner.
+
+### Cloud Shell provisioning parameters
+
+The script intentionally exposes only low-risk parameters:
+
+- region (default `cn-shanghai`);
+- bucket (optional; empty auto-generates `dsh-oss-<random>`);
+- prefix (default `dsh-oss-mobile`);
+- CORS origins (default `*`);
+- advanced RAM user/role names.
+
+No admin AK is needed in Cloud Shell. `--new-access-key` is required if the RAM user already has an AccessKey.
+
+## 5. OSS layout and encryption
+
+| Object | Public? | Written by | Purpose |
+|---|---|---|---|
+| `<prefix>/<deviceId>/bootstrap.json` | yes (object ACL) | Host | Encrypted STS credentials + routing metadata |
+| `<prefix>/<deviceId>/index.json` | no | Host | Encrypted session list/meta, catalogs, workspaces, command results, generatedAt |
+| `<prefix>/<deviceId>/sessions/<sessionId>.json` | no | Host | Encrypted timeline and artifacts metadata for one session |
+| `<prefix>/<deviceId>/commands/<id>.json` | no | Phone | Encrypted write-once commands |
+| `<prefix>/<deviceId>/uploads/<id>` | no | Phone | Encrypted file uploads; Host deletes after staging |
+| `<prefix>/<deviceId>/artifacts/<id>` | no | Host | Encrypted presented artifacts; content-addressed |
+
+All object payloads use AES-256-GCM. AAD binds the object to its logical identity (e.g. `index`, `session:<id>`, `command:<id>`, `artifact:<id>`, `upload:<id>`), so ciphertext cannot be substituted between objects. Commands and uploads are deleted by the Host after handling; old content-addressed artifacts are not automatically garbage-collected.
+
+`index.json` is written only when its plaintext content hash changes. Session objects are written only when their encrypted payload changes. The Host uses SHA-256 content hashing and OSS ETags to avoid needless writes.
+
+## 6. Synchronization and commands
+
+### Host side
+
+- Event listeners trigger `markDirty` with a 450ms debounce; live assistant-stream phase changes use an 800ms timer.
+- A 20s housekeeping tick refreshes STS when needed and schedules a publish if more than 12s passed without one.
+- A command poll runs every 1.2s (LIST of the commands prefix).
+- `publish` lists DSH sessions, filters subagents/archived/blank sessions, keeps the newest 40, refreshes session payloads and writes changed objects.
+- Session payloads include only timeline items plus metadata: title, model, permission, goal, context pressure, cumulative token usage, queue, active live phase, artifacts, session ETag and last sequence.
+- Live phase is derived from `agent/assistant-stream` and active tool calls: `thinking`, generating/preparing/tool phases and tool names only.
+- Commands are decrypted, executed, recorded in a bounded `commandResults` list, and deleted. Command result AADs/ids are bound to the command identity.
+
+### Phone side
+
+- Polls `index.json` every 2 seconds while the page is visible (foreground), with `If-None-Match`; a 304 is still an OSS GET request for billing purposes.
+- When index changes, updates state and fetches only the active session object when its ETag differs.
+- Opening a session / creating a session schedules an immediate poll; after sending a command another poll fires after about 350ms and a follow-up at about 1.2s.
+- Commands are encrypted and written to a unique command object; uploads are encrypted objects under `uploads/`.
+- The app UI lives in `https://appassets.local`; OSS CORS should allow `*` (default) or that origin.
+
+### Command types
+
+- `send` — prompt a session (existing or newly created), optional uploads; normal messages use DSH queue mode.
+- `answer` — approval outcome or structured question answer.
+- `steerQueued` — move a `next-turn` queued item into the current turn.
+- `selectModel`, `setPermission`, `cancel`, `refresh`.
+
+## 7. Semantic projections
+
+- **Timeline**: chronological user messages, Assistant text (including narration attached to tool-call messages), and aggregate process cards. Tool arguments, tool results and raw reasoning text are not included. Process cards contain step count, tool call count, thinking segments/characters, duration, and per-tool counts.
+- **Token usage**: cumulative buckets `uncachedInputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `outputTokens`, plus derived total and cache-hit percentage. The projection uses DSH's `tokenUsage` projection when live, with an event-log fallback using the same retry/replacement rules.
+- **Sessions/workspaces**: sessions are grouped by DSH workspace registry order, archived sessions hidden by default, ungrouped sessions last, sessions ordered by update time with pinned sessions first.
+- **Queue**: `next-turn` entries are steerable via `立即发送`; `next-step` entries are already steering and shown in a separate group (`已加入当前轮` / `待下一步`).
+- **Artifacts**: presented files are content-addressed. The phone previews images, text/Markdown/JSON/code, and sandboxed HTML; HTML over 3 MiB is rejected from preview (not truncated). Downloads are always the full decrypted file.
+- **Pending approvals/questions**: the Host races phone answers against the local DSH UI; the first wins, and a resolution record is exposed for the DSH Client to settle the local pending UI.
+
+## 8. Android shell implementation
+
+- WebView loads `https://appassets.local/index.html`; `shouldInterceptRequest` serves files from APK assets. The virtual HTTPS origin gives a secure context and avoids file:// restrictions.
+- `WebSettings.LOAD_NO_CACHE`, `clearCache(true)` and `Cache-Control: no-store` response headers prevent stale UI after an APK update.
+- File inputs use `WebChromeClient.onShowFileChooser` with `ACTION_GET_CONTENT` (single/multiple) so attachment/QR image selection works.
+- `DshAndroid.saveDownload(name, mime, base64)` writes artifacts to Android's public `Download/` through MediaStore on API 29+, or app-specific storage on older releases.
+- Android 15+ forced edge-to-edge is handled by padding the root container by system bars/cutout/IME insets.
+- External links open in the system browser; the hardware back key navigates WebView history or exits.
+
+## 9. UI rendering architecture
+
+- The composer is a persistent DOM subtree outside the main content render root. Background polling never replaces the textarea, file input or selection state.
+- The app shell is split into topbar/banner/content/sheet roots. Topbar is hidden in session/new-session views; the green online indicator moves into the session title row. The title row is one line; the badges row is a single horizontally scrollable line.
+- Session view background updates use a content signature: changes to live phase or relative timestamps do not rebuild the timeline; content is rebuilt only when relevant metadata/session data changes.
+- Background renders are deferred while a text input inside the content root is focused (for example a question's custom answer field); the composer itself never blocks content updates.
+- Model, permission and attach actions are compact icon buttons in one row with stop/send. Tapping model/permission opens a sheet whose header and selected checkmark reflect the live current model/effort/permission; the sheet reads current state from the latest index.
+- Artifact previews are a modal sheet with zoom controls (−/+/reset, 25% steps, up to 400%) and two-finger pinch for images/text/HTML. Preview DOM is not rebuilt by background polling.
+- The offline/local render stack uses vanilla DOM helpers (`h`) without a framework; Markdown is rendered through a safe subset renderer using text nodes.
+
+## 10. Security model
+
+- Pairing key is the root of trust; OSS objects are encrypted before upload, and the Host does not rely on bucket privacy for confidentiality.
+- Only `bootstrap.json` is public-read; its contents are ciphertext. An attacker with the ciphertext but no pairing key cannot recover STS credentials.
+- STS limits credential lifetime; the role/permission is scoped to the bucket/prefix. The generated setup script uses a temporary `AliyunOSSFullAccess` attachment only during provisioning and detaches it.
+- The Android app's HTML artifact preview is sandboxed without `allow-same-origin`, preventing artifact scripts from reading app storage/pairing keys. It can still run its own scripts and network requests.
+- Credential JSON is stored in a mode-0600 file under `$DSH_HOME/dsh-oss-mobile`; the pairing key/state is also mode 0600.
+- Pairing keys are shared by all phones for a device; there is no per-phone revocation list. Rotating the key invalidates all existing phones.
+
+## 11. Failure modes and limits
+
+- DSH/computer offline: Host stops refreshing STS/index; the phone becomes offline until the Host resumes and rewrites bootstrap. Pairing data survives.
+- STS expiry: Host refreshes before expiry; app refreshes bootstrap near expiry or on 403.
+- OSS request failures/network changes: UI keeps last known state, retries on the next poll, and shows error/toast states.
+- Command delivery is not exactly-once across Host crashes: a command is deleted after execution; if the Host crashes before deletion, a retry may repeat a non-idempotent action. Command results are bounded to 30 in `index.json`.
+- Only 40 newest ordinary sessions are synchronized; archived sessions are hidden; subagent/side sessions are not shown.
+- No in-app live camera QR scanner; no arbitrary queue edit/removal/fork; no goal editing; no inline timeline image preview.
+- Multiple phones share the same pairing key and no per-device identity/revocation list exists.
+
+## 12. Build, tests and release
+
+- `cd dsh-oss-mobile && npm test` runs the Node test suite (crypto, timeline/privacy, credential parsing/import, races, queue, live, token usage, workspaces, commands, client settlement).
+- `cd android && ./build.sh` requires JDK 11+ (JDK 17+ recommended), Android SDK Platform 37 and Build-Tools 37+; it writes `DSH-Mobile.apk`.
+- The APK and a source archive are distributed through the repository; releases are created from tagged commits with the APK attached (`dist/DSH-Mobile.apk`).

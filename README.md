@@ -1,14 +1,15 @@
 # DSH OSS Mobile
 
-A DSH Web Host bundle and mobile PWA that bridge a computer running [DeepSeek Harness](https://github.com/deepseek-ai) (DSH) to a phone through an Aliyun OSS bucket. Application state and commands are end-to-end encrypted with AES-256-GCM; OSS is only the transport.
-
-The repository also contains an optional Android WebView wrapper that bundles the PWA assets into a standalone APK.
+A DSH Web Host bundle and an Android app that bridge a computer running [DeepSeek Harness](https://github.com/deepseek-ai) (DSH) to a phone through an Aliyun OSS bucket. Application state and commands are end-to-end encrypted with AES-256-GCM; OSS is only the transport. The phone experience is the **Android app**; the app UI assets are bundled into the APK and no LAN web server is required on the phone.
 
 ## Repository layout
 
-- [`dsh-oss-mobile/`](dsh-oss-mobile/) — DSH Host plugin, Web settings page, phone PWA, PWA server and unit tests. This is also a loadable DSH bundle (`dsh-oss-mobile`).
-- [`scripts/aliyun-oneclick.sh`](scripts/aliyun-oneclick.sh) — one-command Cloud Shell provisioner for the RAM role, AccessKey, bucket and CORS.
-- [`android/`](android/) — optional Android shell. `build.sh` copies the PWA into the APK at build time and produces a standalone app.
+- [`dsh-oss-mobile/`](dsh-oss-mobile/) — DSH Host plugin, Web settings page, UI sources bundled into the Android app, and unit tests. This is also a loadable DSH bundle (`dsh-oss-mobile`).
+- [`android/`](android/) — Android WebView app. `build.sh` copies the UI assets into the APK and produces a standalone app.
+- [`scripts/aliyun-oneclick.sh`](scripts/aliyun-oneclick.sh) — one-command Aliyun Cloud Shell provisioner for the RAM role, AccessKey, bucket and CORS.
+- [`dist/DSH-Mobile.apk`](dist/DSH-Mobile.apk) — latest built APK (also attached to GitHub Releases).
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — architecture and implementation details.
+- [`docs/COST.md`](docs/COST.md) — storage, request and traffic cost estimates.
 - [`VERIFICATION.md`](VERIFICATION.md) — verification summary.
 - [`LICENSE`](LICENSE) — MIT.
 
@@ -34,24 +35,25 @@ The fine-grained RAM setup (RAM user + role + trust policy + scoped OSS policy +
 1. Install `dsh-oss-mobile/` as a DSH bundle (Plugins → Add plugin, or use the plugin manager with the package directory).
 2. Open **Settings → OSS 手机桥 → 一键凭证 JSON**, paste the JSON from Cloud Shell, and click **保存并生效**. The plugin stores it as `~/.dsh/dsh-oss-mobile/credential.json` (mode `0600`) and fills in RoleArn/Bucket/Region/Endpoint/Prefix automatically.
 3. Run **Test connection**. All five steps should pass (credentials → STS → List → read/write/delete → CORS).
-4. Start the phone PWA server on the computer:
-
-   ```sh
-   cd dsh-oss-mobile
-   node pwa/bin.mjs --port 4173
-   # or, after installing/packing the package: npx dsh-oss-mobile --port 4173
-   ```
-
-   Add `--tls-cert cert.pem --tls-key key.pem` for HTTPS. Plain LAN HTTP works for QR-photo pairing and uses the bundled pure-JS crypto fallback; HTTPS or localhost is needed for live camera scanning and Service Worker installation.
-5. On the phone, open `http://<LAN-IP>:4173/` (or the HTTPS URL), pair by QR code, QR image or pasted pairing link, and select the computer.
+4. Keep DSH running on the computer. The phone does not need to reach the computer's LAN address; it communicates with OSS only.
 
 If you prefer to provide credentials manually, the wizard still accepts a credential file path and RoleArn/Bucket/Region/Endpoint/Prefix fields.
 
-The phone's session view hides the list topbar (moving the online indicator into the title row) for more content space. It can browse sessions grouped by DSH Workspaces (matching the default desktop sidebar grouping and order), see cumulative token usage/cache-hit statistics, collapse groups, follow the live timeline including Assistant narration, answer approvals/questions, change model/permission mode, upload files, use `/` commands, view queued messages, and preview or download presented artifacts (images, text/Markdown/Code, and sandboxed HTML) with in-preview zoom controls and pinch zoom. See [`dsh-oss-mobile/README.md`](dsh-oss-mobile/README.md) for the full protocol and limitation list.
+### 3. Install the Android app
 
-### Android app (optional)
+Download the latest APK from GitHub Releases or [`dist/DSH-Mobile.apk`](dist/DSH-Mobile.apk), transfer it to the Android phone, and install it (allow install from unknown sources; updating over an older build keeps the app's pairing data).
 
-Requirements: Java 11+ in `PATH`/`JAVA_HOME` (JDK 17 or newer recommended; the Android Build-Tools `d8` requires Java 11+), Android SDK Platform 37 and Android Build-Tools 37+ (or compatible newer). Set `ANDROID_SDK_ROOT` / `ANDROID_HOME` (or point `BUILD_TOOLS` and `ANDROID_JAR` directly).
+On first launch:
+
+1. In DSH **Settings → OSS 手机桥**, copy the **pairing link** or save/show the pairing QR image.
+2. In the Android app, paste the pairing link or select the QR image (the app opens the Android file picker; the phone's system camera can be used to take a QR photo).
+3. Select the computer and use the app. The app connects directly to OSS and does not require the computer to serve a web page.
+
+The phone can browse sessions grouped by DSH Workspaces, see cumulative token usage/cache-hit statistics and live phase, follow the event-ordered timeline including Assistant narration between tool calls, answer approvals/questions, change model/permission mode from the composer, upload files, use `/` commands, view queued messages, and preview/download artifacts with zoom.
+
+### Build the Android app from source
+
+Requirements: Java 11+ in `PATH`/`JAVA_HOME` (JDK 17 or newer recommended; Android Build-Tools `d8` requires Java 11+), Android SDK Platform 37 and Android Build-Tools 37+ (or compatible newer). Set `ANDROID_SDK_ROOT` / `ANDROID_HOME` (or point `BUILD_TOOLS` and `ANDROID_JAR` directly).
 
 ```sh
 cd android
@@ -59,18 +61,12 @@ chmod +x build.sh
 ./build.sh
 ```
 
-The script:
-
-- refreshes `assets/www/` from `../dsh-oss-mobile/pwa/public/`;
-- compiles the WebView activity with `aapt2`, `javac`, `d8` and `zipalign`;
-- creates a local debug keystore on first run and signs the APK;
-- writes `DSH-Mobile.apk` (ignored by Git).
-
-The Android shell loads bundled assets over a virtual `https://appassets.local` origin with no network cache, so updating the APK replaces the frontend immediately. It talks directly to OSS and can be paired from the app's panel.
+The script refreshes `assets/www/` from `../dsh-oss-mobile/pwa/public/` (excluding any downloadable APK), compiles the WebView activity with `aapt2`, `javac`, `d8` and `zipalign`, creates a local debug keystore on first run, and writes `DSH-Mobile.apk`. The Android app loads bundled assets over a virtual `https://appassets.local` origin with no network cache, so updating the APK replaces the UI immediately.
 
 ## Security and repository hygiene
 
-- No credentials, pairing keys, device IDs, signing keys, built APKs, screenshots or personal host data are committed.
+- No credentials, pairing keys, device IDs, signing keys, screenshots or personal host data are committed.
+- The built APK in `dist/` and GitHub Releases contains only the app code/assets and is signed with a local debug key; the signing key itself is not committed.
 - Runtime bridge state lives outside the repository in `$DSH_HOME/dsh-oss-mobile/state.json` (mode `0600`) and is never shipped.
 - The pairing link contains the AES-256-GCM key for all devices; treat it as a secret.
 - Only the per-device `bootstrap.json` object is public-read; the bucket remains private.
@@ -83,7 +79,7 @@ cd dsh-oss-mobile
 npm test
 ```
 
-The suite covers crypto envelope/AAD binding, timeline privacy/order, credential parsing, approval/question races, queue extraction and steering, live phase tracking, command paths, and settings-client synchronization.
+The suite covers crypto envelope/AAD binding, timeline privacy/order, credential parsing/import, approval/question races, queue extraction and steering, live phase tracking, cumulative token usage, workspace grouping, command paths, and settings-client synchronization.
 
 ## License
 
