@@ -1133,7 +1133,7 @@ async function openArtifactPreview(artifact) {
   if (state.artifactPreview?.url) {
     try { URL.revokeObjectURL(state.artifactPreview.url) } catch { /* ignore */ }
   }
-  const preview = { artifact, kind, status: 'loading', url: null, text: '', truncated: false, error: '' }
+  const preview = { artifact, kind, status: 'loading', url: null, text: '', truncated: false, unsupported: false, error: '' }
   state.artifactPreview = preview
   render()
   try {
@@ -1142,8 +1142,19 @@ async function openArtifactPreview(artifact) {
     if (kind === 'image') {
       preview.url = URL.createObjectURL(new Blob([plain], { type: artifactMime(artifact) }))
       preview.status = 'ready'
+    } else if (kind === 'html') {
+      if (plain.length > 3 * 1024 * 1024) {
+        // HTML previews are all-or-nothing: do not truncate markup and render
+        // a half-broken page. Show an explicit unsupported notice instead.
+        preview.unsupported = true
+        preview.status = 'ready'
+      } else {
+        preview.text = new TextDecoder('utf-8').decode(plain)
+        preview.url = URL.createObjectURL(new Blob([preview.text], { type: 'text/html; charset=utf-8' }))
+        preview.status = 'ready'
+      }
     } else {
-      const limit = kind === 'html' ? 1024 * 1024 : 512 * 1024
+      const limit = 512 * 1024
       let bytes = plain
       if (bytes.length > limit) {
         bytes = bytes.subarray(0, limit)
@@ -1154,9 +1165,6 @@ async function openArtifactPreview(artifact) {
         try { text = JSON.stringify(JSON.parse(text), null, 2) } catch { /* keep raw text */ }
       }
       preview.text = text
-      if (kind === 'html') {
-        preview.url = URL.createObjectURL(new Blob([text], { type: 'text/html; charset=utf-8' }))
-      }
       preview.status = 'ready'
     }
     render()
@@ -1185,11 +1193,12 @@ function renderArtifactPreview() {
     body = h('div', { class: 'artifact-preview-image-wrap' },
       h('img', { src: preview.url, alt: artifact.name || '图片产物', class: 'artifact-preview-image' }),
     )
+  } else if (preview.unsupported) {
+    body = h('div', { class: 'artifact-preview-state' },
+      h('div', null, 'HTML 文件超过 3 MB，不支持直接预览，请下载查看。'),
+    )
   } else if (preview.kind === 'html' && preview.url) {
     body = h('div', { class: 'artifact-preview-html-wrap' },
-      preview.truncated
-        ? h('div', { class: 'artifact-preview-note' }, '文件较大，仅预览前 1 MiB。下载可查看完整内容。')
-        : null,
       h('iframe', {
         class: 'artifact-preview-frame',
         src: preview.url,
@@ -2405,6 +2414,7 @@ function render(force = true) {
       status: state.artifactPreview.status,
       error: state.artifactPreview.error || '',
       truncated: state.artifactPreview.truncated === true,
+      unsupported: state.artifactPreview.unsupported === true,
     } : null,
   })
   if (force || sheetKey !== state.sheetKey) {

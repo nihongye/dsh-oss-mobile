@@ -40,7 +40,7 @@ This is a sanitized technical verification summary. It intentionally omits local
    - live phase display (`thinking`, generating, preparing tool, executing tool) with tool names only;
    - Assistant narration that accompanies tool calls is visible in the phone timeline (verified against a real steered answer), while tool arguments and reasoning remain absent;
    - artifact download and Service Worker/offline shell under HTTPS;
-   - artifact preview: Markdown, CSV/text, SVG and PNG images, and a 752 KiB HTML artifact rendered in a sandboxed (no same-origin) iframe; preview DOM survived background polling and all previews could be closed and reopened.
+   - artifact preview: Markdown, CSV/text, SVG and PNG images, and a 752 KiB HTML artifact rendered in a sandboxed (no same-origin) iframe; preview DOM survived background polling and all previews could be closed and reopened. HTML previews over 3 MiB show an explicit unsupported message instead of a truncated page.
 
 4. **Android shell**:
    - targets API 37 (minSdk 24), installs and launches on an Android 17 device;
