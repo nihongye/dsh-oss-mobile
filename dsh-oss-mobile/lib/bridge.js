@@ -519,8 +519,8 @@ export class Bridge {
     }
     if ('stsDurationHours' in patch) {
       const hours = Number(patch.stsDurationHours)
-      if (!Number.isFinite(hours) || hours < 0.25 || hours > 168) {
-        throw new Error('STS 有效期必须是 0.25–168 小时（15 分钟–7 天）')
+      if (!Number.isFinite(hours) || hours < 0.25 || hours > 12) {
+        throw new Error('STS 有效期必须是 0.25–12 小时（15 分钟–12 小时）')
       }
       configPatch.stsDurationHours = Math.round(hours * 100) / 100
     }

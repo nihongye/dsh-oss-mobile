@@ -56,7 +56,7 @@ The Host writes:
 
 - `index.json` only when its plaintext content hash changes;
 - `sessions/<id>.json` only when the session payload hash changes;
-- `bootstrap.json` after an STS refresh: the plugin requests the configured STS duration (`stsDurationHours`, default 24h, range 0.25–168h) and refreshes when less than 15 minutes remain. Aliyun caps the actual lifetime at the RAM role's `MaxSessionDuration` (3600–43200s), so a 1h role produces roughly 45-minute refreshes, while a 12h role produces roughly 11h45m refreshes. Startup/reloads and retries after a failed bootstrap write add a few extra PUTs.
+- `bootstrap.json` after an STS refresh: the plugin requests the configured STS duration (`stsDurationHours`, default 12h, range 0.25–12h, matching Aliyun's 43200s limit) and refreshes when less than 15 minutes remain. Aliyun caps the actual lifetime at the RAM role's `MaxSessionDuration` (3600–43200s), so a 1h role produces roughly 45-minute refreshes, while a 12h role produces roughly 11h45m refreshes. Startup/reloads and retries after a failed bootstrap write add a few extra PUTs.
 
 In practice an active turn can produce multiple changed index/session writes as tool steps, Assistant messages, live-phase changes, queue changes, token usage and approvals occur. The exact number depends on tool/step frequency; the Live-phase publisher has an 800ms throttle, while ordinary session events use a 450ms debounce and publish only when hashes differ.
 

@@ -211,15 +211,15 @@ test('pasted one-click JSON becomes a private credential file and backfills conf
   }
 })
 
-test('STS duration defaults to 24h and clamps to the 7-day maximum', () => {
+test('STS duration defaults to 12h and clamps to the Aliyun 12h maximum', () => {
   const base = { deviceId: 'abcdef123456', pairingKey: randomBytes(32).toString('base64url'), config: {} }
-  assert.equal(resolveSettings({}, base).effective.stsDurationHours, 24)
-  assert.equal(resolveSettings({}, base).effective.stsDurationSeconds, 86400)
-  const sevenDays = { ...base, config: { stsDurationHours: 168 } }
-  assert.equal(resolveSettings({}, sevenDays).effective.stsDurationHours, 168)
-  assert.equal(resolveSettings({}, sevenDays).effective.stsDurationSeconds, 604800)
+  assert.equal(resolveSettings({}, base).effective.stsDurationHours, 12)
+  assert.equal(resolveSettings({}, base).effective.stsDurationSeconds, 43200)
+  const twelveHours = { ...base, config: { stsDurationHours: 12 } }
+  assert.equal(resolveSettings({}, twelveHours).effective.stsDurationHours, 12)
+  assert.equal(resolveSettings({}, twelveHours).effective.stsDurationSeconds, 43200)
   const tooLong = { ...base, config: { stsDurationHours: 999 } }
-  assert.equal(resolveSettings({}, tooLong).effective.stsDurationHours, 168)
+  assert.equal(resolveSettings({}, tooLong).effective.stsDurationHours, 12)
   const tooShort = { ...base, config: { stsDurationHours: 0.01 } }
   assert.equal(resolveSettings({}, tooShort).effective.stsDurationHours, 0.25)
 })

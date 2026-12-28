@@ -85,7 +85,7 @@ Creates the fixed-name RAM user (`dshossmobile`), role (`dshossrole`), trust pol
 2. The user has `sts:AssumeRole` on a role in the same account.
 3. The role trust policy permits that RAM user to assume it.
 4. The role has a scoped OSS policy for the bucket/prefix (List/Get/Put/Delete, object ACL, bucket CORS read).
-5. The Host calls `AssumeRole` with the configured STS duration (setting `stsDurationHours`, default 24h, allowed 0.25–168h). Aliyun caps the actual session at the RAM role's `MaxSessionDuration` (valid 3600–43200s; the provisioning script now requests 43200s).
+5. The Host calls `AssumeRole` with the configured STS duration (setting `stsDurationHours`, default 12h, allowed 0.25–12h, matching Aliyun's 43200s limit). Aliyun caps the actual session at the RAM role's `MaxSessionDuration` (valid 3600–43200s; the provisioning script requests 43200s).
 6. The bootstrap object is encrypted with the pairing key and uploaded with object ACL `public-read`; the bucket itself stays private.
 
 The Host refreshes STS when remaining validity is under 15 minutes and rewrites `bootstrap.json` immediately after refresh. The configured duration is a request; actual expiry is read back from the STS response, so a role cap shorter than the configured value is honored automatically. The Android app refreshes its cached STS when remaining validity is under 2 minutes or an OSS request returns 403.

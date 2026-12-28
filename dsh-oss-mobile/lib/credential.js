@@ -14,7 +14,7 @@ export const DEFAULT_CONFIG = {
   pwaPort: 4173,
   pwaUrl: '',
   maxArtifactBytes: 50 * 1024 * 1024,
-  stsDurationHours: 24,
+  stsDurationHours: 12,
 }
 
 export function dshHome() {
@@ -180,8 +180,8 @@ export function resolveSettings(defaults, state) {
   const prefix = String(config.prefix || 'dsh-oss-mobile').replace(/^\/+|\/+$/g, '') || 'dsh-oss-mobile'
   const rawStsHours = Number(config.stsDurationHours)
   const stsDurationHours = Number.isFinite(rawStsHours)
-    ? Math.min(168, Math.max(0.25, rawStsHours))
-    : 24
+    ? Math.min(12, Math.max(0.25, rawStsHours))
+    : 12
   const deviceId = state?.deviceId || ''
   const effectivePrefix = deviceId ? `${prefix}/${deviceId}/` : `${prefix}/`
   return {

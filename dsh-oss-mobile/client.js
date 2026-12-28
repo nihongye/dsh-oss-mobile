@@ -40,7 +40,7 @@ window.__ModuleLoader__.load({
       pwaUrl: 'PWA URL (optional)',
       pwaUrlHint: 'Leave empty to use the first LAN IPv4 address and the PWA port.',
       stsDurationHours: 'STS validity (hours)',
-      stsDurationHint: 'Default 24 hours; allowed 0.25–168 hours (15 minutes–7 days). Aliyun further caps the actual session to the RAM role MaxSessionDuration (currently up to 43200s / 12h).',
+      stsDurationHint: 'Default 12 hours; allowed 0.25–12 hours (15 minutes–12 hours), matching Aliyun\'s STS/role Maximum Session Duration (43200 seconds). The role must have MaxSessionDuration set high enough (the provisioning script sets 43200s).',
       deviceName: 'Device name',
       save: 'Save and apply',
       saving: 'Saving…',
@@ -103,7 +103,7 @@ window.__ModuleLoader__.load({
       pwaUrl: 'PWA 地址（可选）',
       pwaUrlHint: '留空时使用本机第一个局域网 IPv4 地址与 PWA 端口。',
       stsDurationHours: 'STS 有效期（小时）',
-      stsDurationHint: '默认 24 小时，范围 0.25–168 小时（15 分钟–7 天）。实际有效期还受 RAM 角色 MaxSessionDuration 限制（阿里云上限 43200 秒 / 12 小时，当前角色需要单独调高）。',
+      stsDurationHint: '默认 12 小时，范围 0.25–12 小时（15 分钟–12 小时），与阿里云 STS/角色 MaxSessionDuration 上限（43200 秒）一致。RAM 角色本身需要把 MaxSessionDuration 调高（一键脚本会设为 43200 秒）。',
       deviceName: '设备名称',
       save: '保存并生效',
       saving: '保存中…',
@@ -368,7 +368,7 @@ window.__ModuleLoader__.load({
             prefix: next.form?.prefix ?? prev.prefix ?? '',
             pwaPort: String(next.form?.pwaPort ?? prev.pwaPort ?? 4173),
             pwaUrl: next.form?.pwaUrl ?? prev.pwaUrl ?? '',
-            stsDurationHours: String(next.form?.stsDurationHours ?? prev.stsDurationHours ?? 24),
+            stsDurationHours: String(next.form?.stsDurationHours ?? prev.stsDurationHours ?? 12),
             deviceName: next.device?.name ?? prev.deviceName ?? '',
           }))
           setDirty(false)
