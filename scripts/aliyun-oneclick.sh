@@ -244,10 +244,10 @@ else
   say "RAM user $RAM_USER already exists; reusing it"
 fi
 if [ "$ROLE_EXISTS" -eq 0 ]; then
-  aliyun ram CreateRole --RoleName "$ROLE_NAME" --AssumeRolePolicyDocument "$TRUST_DOC" --MaxSessionDuration 3600 --Description "DSH OSS Mobile bridge role" >/dev/null
+  aliyun ram CreateRole --RoleName "$ROLE_NAME" --AssumeRolePolicyDocument "$TRUST_DOC" --MaxSessionDuration 43200 --Description "DSH OSS Mobile bridge role" >/dev/null
 else
   say "RAM role $ROLE_NAME already exists; updating its trust policy"
-  aliyun ram UpdateRole --RoleName "$ROLE_NAME" --NewAssumeRolePolicyDocument "$TRUST_DOC" >/dev/null
+  aliyun ram UpdateRole --RoleName "$ROLE_NAME" --NewAssumeRolePolicyDocument "$TRUST_DOC" --NewMaxSessionDuration 43200 >/dev/null
 fi
 
 upsert_policy() {

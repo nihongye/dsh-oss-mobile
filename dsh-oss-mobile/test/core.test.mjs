@@ -211,6 +211,19 @@ test('pasted one-click JSON becomes a private credential file and backfills conf
   }
 })
 
+test('STS duration defaults to 24h and clamps to the 7-day maximum', () => {
+  const base = { deviceId: 'abcdef123456', pairingKey: randomBytes(32).toString('base64url'), config: {} }
+  assert.equal(resolveSettings({}, base).effective.stsDurationHours, 24)
+  assert.equal(resolveSettings({}, base).effective.stsDurationSeconds, 86400)
+  const sevenDays = { ...base, config: { stsDurationHours: 168 } }
+  assert.equal(resolveSettings({}, sevenDays).effective.stsDurationHours, 168)
+  assert.equal(resolveSettings({}, sevenDays).effective.stsDurationSeconds, 604800)
+  const tooLong = { ...base, config: { stsDurationHours: 999 } }
+  assert.equal(resolveSettings({}, tooLong).effective.stsDurationHours, 168)
+  const tooShort = { ...base, config: { stsDurationHours: 0.01 } }
+  assert.equal(resolveSettings({}, tooShort).effective.stsDurationHours, 0.25)
+})
+
 test('approval race: phone answer wins, pushes one resolution, and deletes pending state', async () => {
   const bridge = new Bridge({ logger: { warn() {} } }, {}, { pairingKey: randomBytes(32).toString('base64url') })
   bridge.started = true

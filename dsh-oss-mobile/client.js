@@ -39,6 +39,8 @@ window.__ModuleLoader__.load({
       pwaPort: 'PWA port',
       pwaUrl: 'PWA URL (optional)',
       pwaUrlHint: 'Leave empty to use the first LAN IPv4 address and the PWA port.',
+      stsDurationHours: 'STS validity (hours)',
+      stsDurationHint: 'Default 24 hours; allowed 0.25–168 hours (15 minutes–7 days). Aliyun further caps the actual session to the RAM role MaxSessionDuration (currently up to 43200s / 12h).',
       deviceName: 'Device name',
       save: 'Save and apply',
       saving: 'Saving…',
@@ -100,6 +102,8 @@ window.__ModuleLoader__.load({
       pwaPort: 'PWA 端口',
       pwaUrl: 'PWA 地址（可选）',
       pwaUrlHint: '留空时使用本机第一个局域网 IPv4 地址与 PWA 端口。',
+      stsDurationHours: 'STS 有效期（小时）',
+      stsDurationHint: '默认 24 小时，范围 0.25–168 小时（15 分钟–7 天）。实际有效期还受 RAM 角色 MaxSessionDuration 限制（阿里云上限 43200 秒 / 12 小时，当前角色需要单独调高）。',
       deviceName: '设备名称',
       save: '保存并生效',
       saving: '保存中…',
@@ -321,6 +325,7 @@ window.__ModuleLoader__.load({
           h(Field, { id: 'oss-input-prefix', label: tr(t, 'prefix'), hint: tr(t, 'prefixHint') }, input('prefix')),
           h(Field, { id: 'oss-input-pwaPort', label: tr(t, 'pwaPort') }, input('pwaPort', 'number')),
           h(Field, { id: 'oss-input-pwaUrl', label: tr(t, 'pwaUrl'), hint: tr(t, 'pwaUrlHint') }, input('pwaUrl')),
+          h(Field, { id: 'oss-input-stsDurationHours', label: tr(t, 'stsDurationHours'), hint: tr(t, 'stsDurationHint') }, input('stsDurationHours', 'number')),
           h(Field, { id: 'oss-input-deviceName', label: tr(t, 'deviceName') }, input('deviceName')),
         ),
         h('div', { style: { ...S.row, marginTop: '14px' } },
@@ -363,6 +368,7 @@ window.__ModuleLoader__.load({
             prefix: next.form?.prefix ?? prev.prefix ?? '',
             pwaPort: String(next.form?.pwaPort ?? prev.pwaPort ?? 4173),
             pwaUrl: next.form?.pwaUrl ?? prev.pwaUrl ?? '',
+            stsDurationHours: String(next.form?.stsDurationHours ?? prev.stsDurationHours ?? 24),
             deviceName: next.device?.name ?? prev.deviceName ?? '',
           }))
           setDirty(false)

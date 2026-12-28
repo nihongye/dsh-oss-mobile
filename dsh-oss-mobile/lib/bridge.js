@@ -333,7 +333,7 @@ export class Bridge {
       accessKeySecret: e.accessKeySecret,
       roleArn: e.roleArn,
       roleSessionName: `dshoss-${e.deviceId}`,
-      durationSeconds: 3600,
+      durationSeconds: runtime.settings.effective.stsDurationSeconds || 3600,
       signal: runtime.abort.signal,
     })
     runtime.sts = { ...creds, expiresAtMs: Date.parse(creds.expiration) }
@@ -443,6 +443,7 @@ export class Bridge {
         prefix: e.prefix,
         pwaPort: e.pwaPort,
         pwaUrl: e.pwaUrl,
+        stsDurationHours: e.stsDurationHours,
       },
       effective: {
         deviceId: e.deviceId,
@@ -455,6 +456,8 @@ export class Bridge {
         effectivePrefix: e.effectivePrefix,
         pwaPort: e.pwaPort,
         pwaUrl: e.pwaUrl,
+        stsDurationHours: e.stsDurationHours,
+        stsDurationSeconds: e.stsDurationSeconds,
         accessKeyIdPrefix: e.accessKeyId ? `${e.accessKeyId.slice(0, 6)}…` : '',
       },
       lanIps: lanAddresses(),
@@ -513,6 +516,13 @@ export class Bridge {
       const port = Number(patch.pwaPort)
       if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('PWA 端口必须是 1024–65535 的整数')
       configPatch.pwaPort = port
+    }
+    if ('stsDurationHours' in patch) {
+      const hours = Number(patch.stsDurationHours)
+      if (!Number.isFinite(hours) || hours < 0.25 || hours > 168) {
+        throw new Error('STS 有效期必须是 0.25–168 小时（15 分钟–7 天）')
+      }
+      configPatch.stsDurationHours = Math.round(hours * 100) / 100
     }
     if ('prefix' in configPatch) {
       const prefix = configPatch.prefix.replace(/^\/+|\/+$/g, '')
@@ -582,7 +592,7 @@ export class Bridge {
         accessKeySecret: e.accessKeySecret,
         roleArn: e.roleArn,
         roleSessionName: `dshoss-test-${e.deviceId}`,
-        durationSeconds: 3600,
+        durationSeconds: e.stsDurationSeconds || 3600,
       })
       client = new OssClient({
         accessKeyId: creds.accessKeyId,

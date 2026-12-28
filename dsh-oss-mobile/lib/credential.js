@@ -14,6 +14,7 @@ export const DEFAULT_CONFIG = {
   pwaPort: 4173,
   pwaUrl: '',
   maxArtifactBytes: 50 * 1024 * 1024,
+  stsDurationHours: 24,
 }
 
 export function dshHome() {
@@ -177,6 +178,10 @@ export function resolveSettings(defaults, state) {
   const roleArn = config.roleArn || parsed.roleArn || ''
   const bucket = config.bucket || parsed.bucket || ''
   const prefix = String(config.prefix || 'dsh-oss-mobile').replace(/^\/+|\/+$/g, '') || 'dsh-oss-mobile'
+  const rawStsHours = Number(config.stsDurationHours)
+  const stsDurationHours = Number.isFinite(rawStsHours)
+    ? Math.min(168, Math.max(0.25, rawStsHours))
+    : 24
   const deviceId = state?.deviceId || ''
   const effectivePrefix = deviceId ? `${prefix}/${deviceId}/` : `${prefix}/`
   return {
@@ -199,6 +204,8 @@ export function resolveSettings(defaults, state) {
       pwaPort: Number(config.pwaPort) || 4173,
       pwaUrl: config.pwaUrl || '',
       maxArtifactBytes: Number(config.maxArtifactBytes) || DEFAULT_CONFIG.maxArtifactBytes,
+      stsDurationHours,
+      stsDurationSeconds: Math.round(stsDurationHours * 3600),
       configured: Boolean(parsed.accessKeyId && parsed.accessKeySecret && roleArn && bucket && endpoint),
     },
   }
@@ -211,7 +218,7 @@ export function saveConfigPatch(state, patch) {
     if (!(key in patch)) continue
     const value = patch[key]
     if (value === '' || value === undefined || value === null) delete next.config[key]
-    else next.config[key] = key === 'pwaPort' || key === 'maxArtifactBytes' ? Number(value) : value
+    else next.config[key] = key === 'pwaPort' || key === 'maxArtifactBytes' || key === 'stsDurationHours' ? Number(value) : value
   }
   return saveState(next)
 }
