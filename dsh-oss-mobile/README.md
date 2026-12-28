@@ -1,5 +1,7 @@
 # dsh-oss-mobile — DSH OSS Mobile
 
+Requires DSH `>=0.3.0-0` (all 0.3.0 prereleases and newer, including the tested 0.3.0-rc.4 and 0.4.0-rc.1). DSH 0.1/0.2 are not officially supported or end-to-end verified.
+
 A DSH Web Host bundle plus the Android app UI it serves through an Aliyun OSS bucket. All application payloads are end-to-end encrypted with AES-256-GCM; OSS is only the transport. The phone distribution path is the **Android APK** in the repository root (`dist/DSH-Mobile.apk` / GitHub Releases); the UI assets in `pwa/public/` are bundled into that APK.
 
 ## What it adds
