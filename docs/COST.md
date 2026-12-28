@@ -56,7 +56,7 @@ The Host writes:
 
 - `index.json` only when its plaintext content hash changes;
 - `sessions/<id>.json` only when the session payload hash changes;
-- `bootstrap.json` after an STS refresh (about once per hour while running, plus startup/reloads).
+- `bootstrap.json` after an STS refresh: the plugin requests 3600s STS credentials and refreshes when less than 15 minutes remain, so while continuously running this is roughly every 45 minutes (plus startup/reloads and retries after a failed bootstrap write).
 
 In practice an active turn can produce multiple changed index/session writes as tool steps, Assistant messages, live-phase changes, queue changes, token usage and approvals occur. The exact number depends on tool/step frequency; the Live-phase publisher has an 800ms throttle, while ordinary session events use a 450ms debounce and publish only when hashes differ.
 
