@@ -1,0 +1,72 @@
+{
+  "format": 1,
+  "title": {
+    "en": "DSH OSS Mobile plugin index",
+    "zh": "DSH OSS Mobile 插件索引"
+  },
+  "description": {
+    "en": "Encrypted Aliyun OSS bridge from the DSH Web Host to the DSH OSS Mobile Android app.",
+    "zh": "通过加密的阿里云 OSS 通道连接 DSH Web Host 与 DSH OSS Mobile 安卓 App。"
+  },
+  "metadata": {
+    "categories": {
+      "integration": {
+        "title": {
+          "en": "Integrations",
+          "zh": "集成"
+        }
+      }
+    },
+    "labels": {},
+    "sortKeys": {}
+  },
+  "plugins": [
+    {
+      "name": "dsh-oss-mobile",
+      "title": {
+        "en": "DSH OSS Mobile",
+        "zh": "DSH OSS Mobile（OSS 手机桥）"
+      },
+      "description": {
+        "en": "Bridge DSH Web Host sessions to the DSH OSS Mobile Android app through an end-to-end encrypted Aliyun OSS channel. Includes the OSS 手机桥 settings page, pairing link/QR, approvals and questions, file uploads, artifact preview/download, and configurable STS validity.",
+        "zh": "通过端到端加密的阿里云 OSS 通道，把 DSH Web Host 会话桥接到 DSH OSS Mobile 安卓 App。包含 OSS 手机桥设置页、配对链接/二维码、审批与问答、文件上传、产物预览/下载以及可配置的 STS 有效期。"
+      },
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzNiIgaGVpZ2h0PSIzNiIgdmlld0JveD0iMCAwIDM2IDM2Ij4KICA8cGF0aCBkPSJNMTAuNSA1LjVoOWEyIDIgMCAwIDEgMiAydjIxYTIgMiAwIDAgMS0yIDJoLTlhMiAyIDAgMCAxLTItMnYtMjFhMiAyIDAgMCAxIDItMloiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzJmNmY4ZiIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+CiAgPHBhdGggZD0iTTE1IDI3LjhoLjAxIiBzdHJva2U9IiMyZjZmOGYiIHN0cm9rZS13aWR0aD0iMi40IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICA8cGF0aCBkPSJNOS41IDE4aDUuNSIgc3Ryb2tlPSIjMmY2ZjhmIiBzdHJva2Utd2lkdGg9IjEuOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPHBhdGggZD0iTTIwLjIgMTIuNGMyLjEtLjkgNC41LS4zIDYgMS40IDEuNyAxLjkgMS42IDQuNy0uMSA2LjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2QwOGEzZSIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICA8cGF0aCBkPSJNMjAuMiAyMy42YzIuMS45IDQuNS4zIDYtMS40IDEuNy0xLjkgMS42LTQuNy0uMS02LjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2QwOGEzZSIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICA8cGF0aCBkPSJNMjUuMSAxOGgxLjRNMjQuOCAxNS45bDEgLjlNMjQuOCAyMC4xbDEtLjkiIHN0cm9rZT0iI2QwOGEzZSIgc3Ryb2tlLXdpZHRoPSIxLjgiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgo8L3N2Zz4K",
+      "author": "nihongye",
+      "homepage": "https://github.com/nihongye/dsh-oss-mobile",
+      "repository": {
+        "url": "https://github.com/nihongye/dsh-oss-mobile",
+        "directory": "dsh-oss-mobile"
+      },
+      "metadata": {
+        "category": "integration",
+        "keywords": [
+          "dsh",
+          "android",
+          "aliyun",
+          "oss",
+          "mobile",
+          "encryption",
+          "bridge"
+        ],
+        "labels": [],
+        "sortKeys": {}
+      },
+      "versions": [
+        {
+          "version": "0.2.0",
+          "publishTimestamp": 1798536403,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/nihongye/dsh-oss-mobile",
+            "commit": "23844d5678237df779fecc3a0e1f71e944d5c89b",
+            "path": "dsh-oss-mobile"
+          },
+          "engines": {
+            "dsh": ">=0.3.0-0"
+          }
+        }
+      ]
+    }
+  ]
+}
