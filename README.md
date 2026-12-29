@@ -1,5 +1,7 @@
 # DSH OSS Mobile
 
+English | [中文](README.zh.md)
+
 A DSH Web Host bundle and an Android app that bridge a computer running [DeepSeek Harness](https://github.com/deepseek-ai) (DSH) to a phone through an Aliyun OSS bucket. Application state and commands are end-to-end encrypted with AES-256-GCM; OSS is only the transport. The phone experience is the **Android app**; the app UI assets are bundled into the APK and no LAN web server is required on the phone.
 
 ## Repository layout
@@ -10,8 +12,22 @@ A DSH Web Host bundle and an Android app that bridge a computer running [DeepSee
 - [`dist/DSH-Mobile.apk`](dist/DSH-Mobile.apk) — latest built APK (also attached to GitHub Releases).
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — architecture and implementation details.
 - [`docs/COST.md`](docs/COST.md) — storage, request and traffic cost estimates.
+- [`docs/MARKET.md`](docs/MARKET.md) — DSH plugin index publishing and install instructions.
+- [`market/index.json`](market/index.json) — ready-to-add custom plugin index for DSH's experimental Discover tab.
 - [`VERIFICATION.md`](VERIFICATION.md) — verification summary.
 - [`LICENSE`](LICENSE) — MIT.
+
+Chinese versions: [`README.zh.md`](README.zh.md), [`dsh-oss-mobile/README.zh.md`](dsh-oss-mobile/README.zh.md), [`docs/ARCHITECTURE.zh.md`](docs/ARCHITECTURE.zh.md), [`docs/COST.zh.md`](docs/COST.zh.md), [`docs/MARKET.zh.md`](docs/MARKET.zh.md), [`VERIFICATION.zh.md`](VERIFICATION.zh.md).
+
+## Plugin index (Discover)
+
+DSH 0.4.0-rc.1 has no built-in central/official plugin marketplace or default index source. It provides an experimental **Custom plugin indexes** bundle that adds a **Discover** tab to Plugins. This repository publishes its own format-1 index at:
+
+```text
+https://raw.githubusercontent.com/nihongye/dsh-oss-mobile/main/market/index.json
+```
+
+To use it, open **Plugins**, enable **Custom plugin indexes** under **Experimental plugins**, then open **Discover → Add index source** and paste that URL. Select DSH OSS Mobile and confirm the pinned Git source. The same index can also be hosted on GitHub Pages or any HTTPS static host. See [`docs/MARKET.md`](docs/MARKET.md) for the format, how the index is generated, and how to publish updates.
 
 ## Quick start
 
@@ -32,12 +48,13 @@ The fine-grained RAM setup (RAM user + role + trust policy + scoped OSS policy +
 
 ### 2. Install the DSH bundle and import the credentials
 
-1. Install `dsh-oss-mobile/` as a DSH bundle (Plugins → Add plugin, or use the plugin manager with the package directory).
-2. Open **Settings → OSS 手机桥 → 一键凭证 JSON**, paste the JSON from Cloud Shell, and click **保存并生效**. The plugin stores it as `~/.dsh/dsh-oss-mobile/credential.json` (mode `0600`) and fills in RoleArn/Bucket/Region/Endpoint/Prefix automatically.
+1. Install `dsh-oss-mobile/` as a DSH bundle (Plugins → Add plugin, the custom plugin index's Discover tab, or the plugin manager with the package directory).
+2. Open **Settings → OSS Mobile Bridge → One-click credential JSON**, paste the JSON from Cloud Shell, and click **Save and apply**. The plugin stores it as `~/.dsh/dsh-oss-mobile/credential.json` (mode `0600`) and fills in RoleArn/Bucket/Region/Endpoint/Prefix automatically.
 3. Run **Test connection**. All five steps should pass (credentials → STS → List → read/write/delete → CORS).
 4. Keep DSH running on the computer. The phone does not need to reach the computer's LAN address; it communicates with OSS only.
 
 If you prefer to provide credentials manually, the wizard still accepts a credential file path and RoleArn/Bucket/Region/Endpoint/Prefix fields.
+STS validity defaults to 12 hours and can be set from 0.25–12 hours; Aliyun also caps it at the RAM role's `MaxSessionDuration` (the one-click script sets 43200 seconds).
 
 ### 3. Install the Android app
 
@@ -45,7 +62,7 @@ Download the latest APK from GitHub Releases or [`dist/DSH-Mobile.apk`](dist/DSH
 
 On first launch:
 
-1. In DSH **Settings → OSS 手机桥**, copy the **pairing link** or save/show the pairing QR image.
+1. In DSH **Settings → OSS Mobile Bridge**, copy the **pairing link** or save/show the pairing QR image.
 2. In the Android app, paste the pairing link or select the QR image (the app opens the Android file picker; the phone's system camera can be used to take a QR photo).
 3. Select the computer and use the app. The app connects directly to OSS and does not require the computer to serve a web page.
 

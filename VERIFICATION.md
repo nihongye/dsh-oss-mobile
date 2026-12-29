@@ -1,72 +1,75 @@
 # DSH OSS Mobile — Verification Summary
 
-Last updated: 2026-12-25
+English | [中文](VERIFICATION.zh.md)
+
+Last updated: 2026-12-28
 
 This is a sanitized technical verification summary. It intentionally omits local paths, account identifiers, bucket names, device IDs, pairing keys and private session content.
 
 ## Components
 
-- **Host bundle**: `dsh-oss-mobile` — DSH Web Host plugin with settings page (`OSS 手机桥`), QR/pairing, bridge runtime, STS/OSS transport, timeline projection, approvals/questions, queue and live-phase publication.
-- **Phone PWA**: no build step; served by `pwa/bin.mjs` (also exposed as the `dsh-oss-mobile` bin).
-- **Android wrapper**: `android/` — a minimal WebView activity that bundles the PWA assets and targets Android API 37 (minSdk 24).
+- **Host bundle**: `dsh-oss-mobile` — DSH Web Host plugin with settings page (`OSS Mobile Bridge`), pairing link/QR, bridge runtime, STS/OSS transport, timeline projection, approvals/questions, queue and live-phase publication.
+- **Android app**: `android/` — a WebView activity that bundles the UI assets from `dsh-oss-mobile/pwa/public/` and targets Android API 37 (minSdk 24). It is the supported phone distribution; `pwa/bin.mjs` is a developer preview server only.
+- **Provisioner**: `scripts/aliyun-oneclick.sh` — Aliyun Cloud Shell one-shot setup for the RAM user, role, policies, AccessKey, private Bucket and CORS.
+- **Plugin index**: `market/index.json` — format-1 DSH custom plugin index for the Discover tab; `scripts/make-market-index.mjs` regenerates it from the package manifest and icon.
 
 ## Verified behavior
 
-1. **Unit tests**: 22 tests pass via `npm test`, covering:
+1. **Unit tests**: 24 tests pass via `npm test`, covering:
    - AES-256-GCM JSON/binary envelopes and AAD binding;
    - event-ordered timeline and aggregate process cards without leaking raw reasoning, tool arguments or tool results;
-   - text/JSON credential file parsing with dummy fixture data;
-   - approval/question races (phone answer wins and settles local UI);
-   - queue extraction, queued-send paths and `steerQueued`;
-   - assistant-stream phase tracking;
-   - command dispatch and settings-client pending-UI settlement;
    - Assistant narration accompanying tool calls is preserved without leaking reasoning/tool arguments;
-   - Workspace registry order, membership, archived and pinned identities are projected for phone grouping;
+   - text/JSON credential file parsing and one-click JSON import/backfill with dummy fixture data;
+   - approval/question races (phone answer wins, pushes one resolution and settles the local pending UI);
+   - command dispatch (send/new session/slash command/upload, answer duplicates rejected, model/permission, `steerQueued`), queue extraction and assistant-stream phase tracking;
    - cumulative token usage buckets and cache-hit percentage match DSH Web (including assistant attempts and retry replacement);
-   - pasted one-click credential JSON is accepted, normalized, stored as a mode-0600 file, and backfills RoleArn/Bucket/Region/Endpoint/Prefix.
+  - Workspace registry order, membership, archived and pinned identities for phone grouping;
+  - STS duration default of 12 hours and clamping to the Aliyun 0.25–12 hour range.
+  - the pairing link targets the Android app origin and carries the encrypted-OSS bootstrap payload.
 
-   The Cloud Shell provisioner `scripts/aliyun-oneclick.sh` was syntax-checked, dry-run tested, and its full flow exercised with mocked `aliyun`/`oss2` commands (RAM user/role/policy/role-key creation, temporary OSS policy attach/detach, Bucket/CORS path, JSON output). Live RAM provisioning was not run against the test account because the existing runtime RAM user intentionally lacks RAM administrator permissions.
+   The Cloud Shell provisioner `scripts/aliyun-oneclick.sh` was syntax-checked, dry-run tested, and its full flow exercised with mocked `aliyun`/`oss2` commands (RAM user/role/policy/role-key creation, `MaxSessionDuration=43200`, temporary OSS policy attach/detach, Bucket/CORS path, JSON output). Live RAM provisioning was not run against the test account because the existing runtime RAM user intentionally lacks RAM administrator permissions.
 
 2. **Aliyun STS + OSS protocol**:
-   - STS AssumeRole with a private bucket; bootstrap object public-read and all other objects private;
+   - STS `AssumeRole` with a private bucket; bootstrap object public-read and all other objects private;
+   - the configured STS duration is requested (`stsDurationHours`, default 12h, range 0.25–12h); Aliyun caps the actual session at the role's `MaxSessionDuration`;
    - encrypted bootstrap refresh and conditional index/session GETs (200/304);
    - artifact encryption/upload/download;
    - CORS preflight and missing-rule reporting in the connection wizard.
 
-3. **Phone PWA end-to-end** (desktop Chromium, mobile viewport, including the pure-JS crypto fallback):
+3. **DSH compatibility**:
+   - the bundle runs on DSH `0.4.0-rc.1` (current Host) and was previously verified on `0.3.0-rc.4`;
+   - `engines.dsh` is `>=0.3.0-0`, so DSH's semver check (with prereleases included) accepts 0.3.0 prereleases, 0.3.x, 0.4.x and newer;
+   - DSH 0.1/0.2 are not officially supported or end-to-end verified. Static inspection of 0.1.7-rc.2 and 0.2.3-alpha.4 found the referenced service methods, but that is not a runtime guarantee.
+
+4. **Phone UI** (bundled Android assets; rendering behaviors also checked in desktop Chromium at a mobile viewport):
    - pairing by pasted link and QR image; multiple device switching; reload retains pairing;
-   - session list, event timeline, process card collapse/expand, safe Markdown rendering;
-   - slash-command candidates and command execution; file attachments and uploads;
-   - new-session creation from the phone;
-   - approval and question cards answered from the phone, with local pending UI settlement;
-   - session list grouped by Workspace in the desktop registry order, with ungrouped sessions last, archived sessions hidden, and collapsible group headers;
-   - the list view keeps the topbar; entering a session/new-session view hides it and moves the green online/offline indicator into the title row, with the compact two-row header pinned at top 0 while scrolling (title/time row + one-line horizontally scrollable badges row);
-   - model, permission and attach controls are compact icon buttons sharing one row with send/stop (matching the desktop composer tool row); tapping the model/permission icon opens an option sheet that shows the real current model/effort/permission (checkmark + “当前：…” line) from live session metadata, with no stale controls left in the session panel;
-   - cumulative token usage and cache-hit rate displayed in session cards and the session header, matching the desktop UsagePill aggregate;
-   - queued message display with `立即发送`; steering moves the item into the already-steering group;
-   - live phase display (`thinking`, generating, preparing tool, executing tool) with tool names only;
-   - Assistant narration that accompanies tool calls is visible in the phone timeline (verified against a real steered answer), while tool arguments and reasoning remain absent;
-   - artifact download and Service Worker/offline shell under HTTPS;
-   - artifact preview: Markdown, CSV/text, SVG and PNG images, and a 752 KiB HTML artifact rendered in a sandboxed (no same-origin) iframe; preview DOM survived background polling and all previews could be closed and reopened. HTML previews over 3 MiB show an explicit unsupported message instead of a truncated page.
-   - preview zoom controls (25% steps, reset, up to 400%) plus two-finger pinch: image zoomed to 150% became horizontally scrollable, HTML/text content zoomed with `zoom` and retained zoom across polling; zoom bar is present for image/text/HTML previews.
+   - session list grouped by Workspace in the desktop registry order, ungrouped sessions last, archived sessions hidden, collapsible groups;
+   - list view keeps the topbar; entering a session/new-session view hides it and moves the green online indicator into the title row; compact two-row sticky header (title/time row + one-line horizontally scrollable badges row);
+   - cumulative token usage and cache-hit rate displayed in session cards and the session header;
+   - event timeline including Assistant narration, safe Markdown subset, collapsed process cards, live phase (`thinking`, generating, preparing/executing tool with tool names only);
+   - model, permission and attach controls are compact icon buttons in the same row as send/stop; model/permission sheets read the live current state;
+   - queued message display with `立即发送`; `steerQueued` moves the item into the already-steering group;
+   - new-session creation from the phone, slash-command candidates, file attachments and uploads, approvals/questions answered from the phone;
+   - artifact preview for images, text/Markdown/JSON/code and sandboxed HTML (no `allow-same-origin`), with 25%-step zoom controls (up to 400%), reset and two-finger pinch; HTML over 3 MiB shows an explicit unsupported notice; text previews truncate at 512 KiB with a notice; downloads are always complete;
+   - composer is persistent and outside the content render root; background polling uses a content signature so focus, text and DOM identity survive updates;
+   - preview DOM survives background polling and can be closed/reopened.
 
-4. **Android shell**:
+5. **Android shell**:
    - targets API 37 (minSdk 24), installs and launches on an Android 17 device;
-   - loads bundled assets from a virtual HTTPS origin, avoiding dependency on the host PWA server;
+   - loads bundled assets from the virtual HTTPS origin `https://appassets.local`, avoiding dependency on any host web server;
    - edge-to-edge insets handled; file picker and artifact download bridge verified structurally;
-   - asset responses are non-cacheable at the WebView layer so an APK update always brings the latest PWA JS/CSS.
+   - asset responses are non-cacheable at the WebView layer so an APK update brings the latest UI assets.
 
-5. **Rendering/update behavior**:
-   - the composer is persistent and outside the main content render root;
-   - background polling updates the session view using a content signature, avoiding timeline DOM replacement when only live status or relative timestamps change;
-   - automated tests confirmed input focus, text and DOM node identity are preserved while index updates arrive;
-   - queued-message updates appear in the current session without leaving and re-entering it.
+6. **Plugin index**:
+   - `market/index.json` is validated with DSH's `@deepseek-ai/dsh-plugin-market-index` parser and install-target API; the icon is an inline SVG data URL and the version source is a pinned Git commit;
+   - the index URL is served from GitHub raw over HTTPS; adding the index in a DSH Discover tab and installing through that UI is left as a manual user step and has not been exercised end-to-end in this verification.
 
 ## Not verified / limitations
 
-- Live camera QR scanning was exercised only via QR image upload; HTTPS is required for camera access on phones.
-- Publishing to npm has not been done; running from a checkout or a packed tarball is supported.
+- No central official DSH marketplace exists in the installed DSH 0.4.0-rc.1; publishing means hosting a custom index source and sharing its URL.
+- Installing this bundle through the Discover UI has not been exercised end-to-end; no npm package has been published.
+- Live in-app camera QR scanning is not implemented; QR pairing uses a pasted link or an image picked through the Android file chooser.
 - Multi-computer switching was verified against a second snapshot bridge, not two simultaneously running Host processes.
 - Bucket CORS must pre-exist; the wizard tests it but does not modify bucket policy.
 - Goal editing, arbitrary queue edits/removal, and forking are intentionally not exposed on the phone.
-- Android builds need a local Android SDK and JDK; the APK is not distributed in this repository.
+- Android builds need a local Android SDK and JDK; the APK is distributed in `dist/DSH-Mobile.apk` and via GitHub Releases, not through npm.

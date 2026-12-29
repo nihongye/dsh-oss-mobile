@@ -1,20 +1,32 @@
 # dsh-oss-mobile — DSH OSS Mobile
 
+English | [中文](README.zh.md)
+
 Requires DSH `>=0.3.0-0` (all 0.3.0 prereleases and newer, including the tested 0.3.0-rc.4 and 0.4.0-rc.1). DSH 0.1/0.2 are not officially supported or end-to-end verified.
 
 A DSH Web Host bundle plus the Android app UI it serves through an Aliyun OSS bucket. All application payloads are end-to-end encrypted with AES-256-GCM; OSS is only the transport. The phone distribution path is the **Android APK** in the repository root (`dist/DSH-Mobile.apk` / GitHub Releases); the UI assets in `pwa/public/` are bundled into that APK.
 
 ## What it adds
 
-- **DSH Settings → OSS 手机桥** (`设置 → OSS 手机桥`): an OSS configuration wizard (one-click credential JSON import, credential file, RoleArn, Bucket, Region, Endpoint, Prefix), a pairing QR code and link, live bridge status, and per-step connection tests (credentials → STS AssumeRole → List → Put/Get/Delete → CORS).
+- **DSH Settings → OSS Mobile Bridge**: an OSS configuration wizard (one-click credential JSON import, credential file, RoleArn, Bucket, Region, Endpoint, Prefix), a pairing QR code and link, live bridge status, and per-step connection tests (credentials → STS AssumeRole → List → Put/Get/Delete → CORS).
 - **Android app UI**: pair by pasted link or QR image, switch between multiple computers, browse sessions grouped by DSH Workspaces (the same sections/order as the DSH Web sidebar, with an `未分组` section last; archived sessions are hidden), see each session's cumulative token usage and cache-hit rate (`累计 … tok · 缓存命中 …%`, matching DSH Web's per-session token total), collapse/expand groups, create a new session, follow the event-ordered timeline (user messages, Assistant replies and narration including text accompanying tool calls, collapsed aggregate process cards), answer approvals and questions, switch model and permission mode from composer icon controls, upload files with messages, use `/` Slash command candidates, preview presented artifacts (images, plain text/Markdown/JSON/code, and sandboxed HTML) with zoom controls and two-finger zoom, and download them. Pending approvals/questions auto-scroll into view and stay reachable from a jump button above the composer.
 - **Live status and queue**: the list keeps the DSH Mobile topbar; inside a session the topbar is hidden, the connection indicator moves into the title row, and the sticky session header shows what the Agent is doing right now (`思考中…`, `生成回复中…`, `准备调用工具：…`, `正在执行工具：bash`), using only the phase and tool names — never raw reasoning text or tool arguments. Messages sent while a turn is running appear in a `排队中` panel on the phone with text/files and a `立即发送` button that moves the queued item into the current turn (DSH queue `steer`). Once steered, the item moves to a separate `已加入当前轮` group marked `待下一步` until the next step starts.
+
+## Plugin index (Discover)
+
+DSH 0.4.0-rc.1 has no built-in central/official marketplace; its experimental **Custom plugin indexes** bundle adds a **Discover** tab where users add index source URLs. This repository publishes:
+
+```text
+https://raw.githubusercontent.com/nihongye/dsh-oss-mobile/main/market/index.json
+```
+
+Open **Plugins**, enable **Custom plugin indexes** under **Experimental plugins**, then **Discover → Add index source** and paste the URL. The index installs `dsh-oss-mobile` from a pinned Git commit in this repository (no npm publication is required). See the repository's `docs/MARKET.md` / `docs/MARKET.zh.md` for publishing and update details.
 
 ## Usage
 
 1. Provision Aliyun. The easiest path is `scripts/aliyun-oneclick.sh` from the repository in Aliyun Cloud Shell; it creates the RAM user/role/policies, AccessKey, private Bucket and CORS, and prints a JSON credential block.
 2. Install this directory as a DSH bundle (Plugins → Add plugin, or `plugin_manager` `install_bundle` with the package directory).
-3. Open **Settings → OSS 手机桥**, paste the Cloud Shell JSON into **一键凭证 JSON**, and press **Save and apply**. The plugin writes it to `$DSH_HOME/dsh-oss-mobile/credential.json` (mode `0600`) and fills in RoleArn/Bucket/Region/Endpoint/Prefix. Manual entry is still possible: fill in the credential file path (text or JSON), RoleArn, Bucket, Region and Prefix; leave Endpoint empty to derive `oss-<region>.aliyuncs.com`.
+3. Open **Settings → OSS Mobile Bridge**, paste the Cloud Shell JSON into **One-click credential JSON**, and press **Save and apply**. The plugin writes it to `$DSH_HOME/dsh-oss-mobile/credential.json` (mode `0600`) and fills in RoleArn/Bucket/Region/Endpoint/Prefix. Manual entry is still possible: fill in the credential file path (text or JSON), RoleArn, Bucket, Region and Prefix; leave Endpoint empty to derive `oss-<region>.aliyuncs.com`.
 4. Press **Test connection**. The CORS step accepts a rule allowing `*` or the Android app's virtual origin `https://appassets.local` (the one-click script configures `*`).
 5. Build/download the Android APK (repository `dist/DSH-Mobile.apk` or GitHub Releases) and install it on the phone. In the app, paste the pairing link from Settings or choose a QR image. The app talks directly to OSS; no phone web/LAN server is needed.
 
@@ -37,6 +49,7 @@ A DSH Web Host bundle plus the Android app UI it serves through an Aliyun OSS bu
 - `client.js` — DSH Web Client plugin: settings page and local pending-UI settlement.
 - `pwa/public/` — UI source bundled into the Android APK at build time.
 - `pwa/bin.mjs` — optional developer preview server only; not needed by the Android app and not a phone distribution path.
+- `docs/DETAIL.md`, `docs/DETAIL.zh.md` and `docs/preview.svg` — localized plugin detail documents and the single shared feature illustration shown in the DSH plugin details page.
 - `../android/` — Android WebView wrapper and build script producing `DSH-Mobile.apk`.
 - `../scripts/aliyun-oneclick.sh` — Cloud Shell one-shot provisioner (RAM role/policies + AccessKey + bucket + CORS).
 - `vendor/`, `pwa/public/vendor/` — Apache-2.0 `qrcode-generator`, `jsQR`, and MIT `@noble/ciphers` / `@noble/hashes` fallback implementations; licenses are kept beside them.

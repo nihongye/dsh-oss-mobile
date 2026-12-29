@@ -224,6 +224,27 @@ test('STS duration defaults to 12h and clamps to the Aliyun 12h maximum', () => 
   assert.equal(resolveSettings({}, tooShort).effective.stsDurationHours, 0.25)
 })
 
+test('pairing link targets the Android app origin and carries the bootstrap payload', () => {
+  const state = {
+    deviceId: 'abcdef123456',
+    deviceName: 'host',
+    pairingKey: randomBytes(32).toString('base64url'),
+    config: {
+      bucket: 'oss-example-bucket',
+      endpoint: 'oss-cn-shanghai.aliyuncs.com',
+      prefix: 'p',
+    },
+  }
+  const bridge = new Bridge({ logger: { warn() {} } }, {}, state)
+  const pair = bridge.pairPayload(bridge.settings())
+  assert.ok(pair)
+  assert.match(pair.pairUrl, /^https:\/\/appassets\.local\/#pair=/)
+  assert.equal(pair.payload.pwa, 'https://appassets.local')
+  assert.equal(pair.payload.type, 'dsh-oss-mobile')
+  assert.equal(pair.payload.url, 'https://oss-example-bucket.oss-cn-shanghai.aliyuncs.com/p/abcdef123456/bootstrap.json')
+  assert.deepEqual(JSON.parse(Buffer.from(pair.token, 'base64url').toString('utf8')), pair.payload)
+})
+
 test('approval race: phone answer wins, pushes one resolution, and deletes pending state', async () => {
   const bridge = new Bridge({ logger: { warn() {} } }, {}, { pairingKey: randomBytes(32).toString('base64url') })
   bridge.started = true

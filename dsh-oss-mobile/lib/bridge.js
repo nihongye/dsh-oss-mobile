@@ -405,7 +405,9 @@ export class Bridge {
     const e = settings.effective
     const url = this.bootstrapUrl(settings)
     if (!url) return null
-    const pwa = this.pwaUrl(settings)
+    // Pairing is consumed by the Android app, whose bundled UI runs at this
+    // virtual HTTPS origin. The legacy PWA URL is no longer part of the QR.
+    const appOrigin = 'https://appassets.local'
     const payload = {
       v: 1,
       type: 'dsh-oss-mobile',
@@ -413,10 +415,10 @@ export class Bridge {
       key: this.state.pairingKey,
       deviceId: e.deviceId,
       name: e.deviceName,
-      pwa,
+      pwa: appOrigin,
     }
     const token = base64url(JSON.stringify(payload))
-    return { payload, token, pairUrl: `${pwa}/#pair=${token}` }
+    return { payload, token, pairUrl: `${appOrigin}/#pair=${token}` }
   }
 
   status() {

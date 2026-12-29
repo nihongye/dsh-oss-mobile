@@ -1,0 +1,207 @@
+# DSH OSS Mobile — 架构与实现
+
+[English](ARCHITECTURE.md) | 中文
+
+本文说明 DSH Host 插件、阿里云 OSS 传输和 Android App 如何协同工作。文档已经过脱敏处理：不包含账号 ID、Bucket 名称、设备 ID、配对密钥或本机路径。
+
+## 1. 目标与非目标
+
+**目标**
+
+- 让手机在不同网络环境下也能操作 DSH 会话。
+- 所有应用内容端到端加密；阿里云 OSS 仅作为不可信传输通道。
+- 长期 OSS 凭据只保存在 Host；手机只拿到短期 STS 凭据。
+- Android App 自包含：UI 资源打包进 APK，App 直接访问 OSS。
+- 不向手机发送原始工具参数、工具结果或思考原文。
+
+**非目标**
+
+- 向手机实时流式传输 Token（手机接收阶段/状态更新和已完成内容）。
+- 多租户托管服务或基于网页的手机分发。受支持的手机客户端是 Android App。
+- 在任意崩溃场景下保证命令恰好执行一次。
+- 服务端搜索或会话编辑；手机是 DSH 会话的客户端。
+
+## 2. 组件与数据流
+
+```text
+┌──────────────────────────┐        ┌────────────────────────────────┐
+│ DSH Web Host             │        │ Android App (WebView)          │
+│  - Host 插件             │        │  - 打包的 UI 资源              │
+│  - 设置页                │        │  - 加密的 OSS 请求             │
+│  - Bridge 运行时         │        │  - 本地配对/密钥存储           │
+│  - Bridge watcher / STS  │        │                                │
+└────────────┬─────────────┘        └───────────────┬────────────────┘
+             │ HTTPS                                │ HTTPS
+             │                                      │
+             ▼                                      ▼
+      ┌─────────────────────────────────────────────────────┐
+      │ 阿里云 OSS Bucket（私有）                           │
+      │  <prefix>/<deviceId>/bootstrap.json  (public-read,  │
+      │                                       加密)        │
+      │  <prefix>/<deviceId>/index.json       (私有)        │
+      │  <prefix>/<deviceId>/sessions/*.json  (私有)        │
+      │  <prefix>/<deviceId>/commands/*.json  (私有)        │
+      │  <prefix>/<deviceId>/uploads/*        (私有)        │
+      │  <prefix>/<deviceId>/artifacts/*      (私有)        │
+      └─────────────────────────────────────────────────────┘
+             ▲                                      ▲
+             │ STS AssumeRole（RAM 用户）           │ 通过 bootstrap 获取短期 STS
+             │                                      │
+      ┌──────┴──────────────────────────────────────┴───────┐
+      │ 阿里云 RAM/STS                                       │
+      └──────────────────────────────────────────────────────┘
+```
+
+手机从不直接连接电脑。它从 OSS 读取加密状态，向 OSS 写入加密命令/上传，由 Host 轮询并处理。DSH Host 是 `index.json` 和会话对象的唯一写入者。
+
+## 3. 仓库模块
+
+### Host 组合包（`dsh-oss-mobile/`）
+
+- `index.js` — 注册 DSH 插件，注入所需服务，在 `/dsh-oss-mobile/api` 下挂载 HTTP 路由，并订阅会话/Agent/Workspace 事件。
+- `lib/bridge.js` — bridge 运行时：OSS 客户端与 STS 生命周期、index/session 发布、命令轮询与执行、审批/问答处理、队列/实时阶段/Token/Workspace 投影、产物上传、bootstrap 刷新。
+- `lib/timeline.js` — 纯投影：`buildTimeline`、`summarizeEvents`、`tokenUsageFromEvents`/`normalizeTokenUsage`；面向手机的安全时间线；过程卡片聚合。
+- `lib/oss.js` — 阿里云 STS `AssumeRole` 以及带签名的 OSS REST 操作，包括列出、获取/写入/删除、带 ETag 的条件请求和 CORS 查询。
+- `lib/crypto.js` — 带 AAD 绑定的 AES-256-GCM JSON/二进制信封。
+- `lib/credential.js` — 凭据文件/文本解析、私有状态/凭据存储、设置解析、配对密钥轮换。
+- `lib/qr.js` / `lib/util.js` — 二维码 SVG 生成、MIME 猜测、局域网辅助工具。
+- `client.js` — DSH Web Client 设置页（`OSS 手机桥`）、一键 JSON 导入、配对二维码/链接、连接测试，以及本地待处理卡片处理结果轮询器。
+- `pwa/public/` — 打包进 Android WebView 资源的浏览器 UI 源码（无单独构建步骤）。
+
+### Android 壳（`android/`）
+
+- `MainActivity.java` — 单 WebView Activity。拦截 `https://appassets.local/*`，以正确的 MIME 类型和 no-store 响应头提供打包资源；禁用 WebView 缓存；处理 Android 返回键、外部链接、文件选择器和产物下载。
+- `AndroidManifest.xml` — 目标 SDK 37，最低 SDK 24，启动 Activity，INTERNET 权限。
+- `build.sh` — 将 `dsh-oss-mobile/pwa/public` 复制到 `assets/www`（排除可下载的 APK），使用 `aapt2` 编译资源、`javac` 编译 Java、`d8` 生成 dex、`zipalign` 对齐、本地调试密钥签名，并输出 `DSH-Mobile.apk`。
+- `dist/DSH-Mobile.apk`（仓库根目录）— 可分发的安装包；同时作为 GitHub Release 附件。
+
+### 一键开通脚本（`scripts/aliyun-oneclick.sh`）
+
+创建固定名称的 RAM 用户（`dshossmobile`）、角色（`dshossrole`）、信任策略、用户的 `sts:AssumeRole` 策略、角色的运行时 OSS 策略、AccessKey、私有 Bucket 和 CORS 规则。配置 OSS 期间会临时给新用户附加 `AliyunOSSFullAccess`，并在输出凭据前分离。脚本不会删除无关的资产或策略。脚本输出的 JSON 凭据块可由设置页的**一键凭证 JSON**直接接收。
+
+## 4. 授权与配对
+
+### RAM/STS 拓扑
+
+1. Host 上存在一个拥有长期 AccessKey 的 RAM 用户。
+2. 该用户对同账号下的角色拥有 `sts:AssumeRole` 权限。
+3. 角色信任策略允许该 RAM 用户扮演它。
+4. 角色拥有针对 Bucket/前缀的限定 OSS 策略（List/Get/Put/Delete、对象 ACL、Bucket CORS 读取）。
+5. Host 按配置的 STS 有效期调用 `AssumeRole`（设置项 `stsDurationHours`，默认 12 小时，允许 0.25–12 小时，与阿里云 43200 秒上限一致）。阿里云会把实际会话截断到 RAM 角色的 `MaxSessionDuration`（合法范围 3600–43200 秒；开通脚本请求 43200 秒）。
+6. bootstrap 对象用配对密钥加密后以对象 ACL `public-read` 上传；Bucket 本身保持私有。
+
+Host 在剩余有效期不足 15 分钟时刷新 STS，并在刷新后立即重写 `bootstrap.json`。配置的时长只是请求值；实际到期时间从 STS 响应读回，因此角色上限较短时会自动被遵守。Android App 在本地缓存 STS 剩余不足 2 分钟或 OSS 请求返回 403 时重新拉取 bootstrap。
+
+### 配对
+
+- 配对链接/二维码使用 Android App 的虚拟来源（`https://appassets.local/#pair=<token>`）。token 是 Base64URL JSON 负载，包含 bootstrap URL、32 字节 AES-256-GCM 配对密钥、设备 ID/名称及相关 bootstrap 元数据。
+- App 将配对信息保存在自身本地存储中。多台手机可以共用同一个配对链接；轮换密钥会使所有旧链接失效。
+- App 可通过粘贴链接或从 Android 文件选择器选择二维码图片完成配对；没有 App 内实时摄像头扫码器。
+
+### Cloud Shell 开通参数
+
+脚本有意只暴露低风险参数：
+
+- region（默认 `cn-shanghai`）；
+- bucket（可选；留空自动生成 `dsh-oss-<random>`）；
+- prefix（默认 `dsh-oss-mobile`）；
+- CORS 来源（默认 `*`）；
+- 高级 RAM 用户/角色名称。
+
+Cloud Shell 中不需要管理员 AK。如果 RAM 用户已有 AccessKey，需要传 `--new-access-key`。
+
+## 5. OSS 布局与加密
+
+| 对象 | 公开？ | 写入方 | 用途 |
+|---|---|---|---|
+| `<prefix>/<deviceId>/bootstrap.json` | 是（对象 ACL） | Host | 加密的 STS 凭据 + 路由元数据 |
+| `<prefix>/<deviceId>/index.json` | 否 | Host | 加密的会话列表/元数据、目录、Workspaces、命令结果、generatedAt |
+| `<prefix>/<deviceId>/sessions/<sessionId>.json` | 否 | Host | 单个会话的加密时间线和产物元数据 |
+| `<prefix>/<deviceId>/commands/<id>.json` | 否 | 手机 | 加密的一次性命令 |
+| `<prefix>/<deviceId>/uploads/<id>` | 否 | 手机 | 加密文件上传；Host 暂存后删除 |
+| `<prefix>/<deviceId>/artifacts/<id>` | 否 | Host | 加密的已展示产物；按内容寻址 |
+
+所有对象负载都使用 AES-256-GCM。AAD 将对象绑定到其逻辑身份（如 `index`、`session:<id>`、`command:<id>`、`artifact:<id>`、`upload:<id>`），因此密文不能在对象之间替换。命令和上传在 Host 处理后被删除；旧的内容寻址产物不会自动垃圾回收。
+
+`index.json` 仅在其明文内容哈希变化时写入。会话对象仅在其加密负载变化时写入。Host 使用 SHA-256 内容哈希和 OSS ETag 避免不必要的写入。
+
+## 6. 同步与命令
+
+### Host 侧
+
+- 事件监听器以 450 毫秒防抖触发 `markDirty`；Assistant 流实时阶段变化使用 800 毫秒定时器。
+- 20 秒的 housekeeping tick 会在需要时刷新 STS，并在超过 12 秒没有发布时安排一次发布。
+- 命令轮询每 1.2 秒运行一次（LIST commands 前缀）。
+- `publish` 列出 DSH 会话，过滤 subagent/归档/空白会话，保留最新 40 个，刷新会话负载并写入变化的对象。
+- 会话负载只包含时间线条目及元数据：标题、模型、权限、目标、上下文压力、累计 Token 用量、队列、当前实时阶段、产物、会话 ETag 和最后序号。
+- 实时阶段由 `agent/assistant-stream` 和活跃工具调用推导：`thinking`、生成/准备/工具阶段，且只包含工具名称。
+- 命令解密、执行、记录到有界的 `commandResults` 列表后删除。命令结果 AAD/ID 绑定到命令身份。
+
+### 手机侧
+
+- 页面可见（前台）时每 2 秒轮询 `index.json`，带 `If-None-Match`；从计费角度看，304 仍然是一次 OSS GET 请求。
+- index 变化时更新状态，并且只在当前会话对象 ETag 不同时获取它。
+- 打开会话/新建会话会安排一次立即轮询；发送命令后再约 350 毫秒轮询一次，并在约 1.2 秒时跟进一次。
+- 命令加密后写入唯一命令对象；上传是 `uploads/` 下的加密对象。
+- App UI 位于 `https://appassets.local`；OSS CORS 应允许 `*`（默认）或该源。
+
+### 命令类型
+
+- `send` — 提示会话（已有或新建），可带上传；普通消息使用 DSH 队列模式。
+- `answer` — 审批结果或结构化问题答案。
+- `steerQueued` — 将 `next-turn` 排队项移入当前轮。
+- `selectModel`、`setPermission`、`cancel`、`refresh`。
+
+## 7. 语义投影
+
+- **时间线**：按时间顺序的用户消息、Assistant 文本（包括附着在工具调用消息上的叙述）和聚合过程卡片。不包含工具参数、工具结果和原始思考文本。过程卡片包含步骤数、工具调用数、思考段数/字符数、耗时和各工具调用次数。
+- **Token 用量**：累计分桶 `uncachedInputTokens`、`cacheReadTokens`、`cacheWriteTokens`、`outputTokens`，以及派生总量和缓存命中率。实时时使用 DSH 的 `tokenUsage` 投影，否则使用事件日志回退，并采用相同的重试/替换规则。
+- **会话/Workspaces**：会话按 DSH Workspace 注册表顺序分组，默认隐藏归档会话，未分组会话置后，按更新时间排序且固定会话优先。
+- **队列**：`next-turn` 条目可通过 `立即发送` 转向；`next-step` 条目已经在转向中，显示在单独分组（`已加入当前轮` / `待下一步`）。
+- **产物**：已展示文件按内容寻址。手机预览图片、文本/Markdown/JSON/代码和沙箱 HTML；超过 3 MiB 的 HTML 拒绝预览（不截断）。下载始终是完整的解密文件。
+- **待处理审批/问答**：Host 让手机回答与本地 DSH UI 竞争；先到者胜出，并暴露一条处理结果记录供 DSH Client 结束本地待处理 UI。
+
+## 8. Android 壳实现
+
+- WebView 加载 `https://appassets.local/index.html`；`shouldInterceptRequest` 从 APK 资源提供文件。虚拟 HTTPS 源提供安全上下文并避免 `file://` 限制。
+- `WebSettings.LOAD_NO_CACHE`、`clearCache(true)` 和 `Cache-Control: no-store` 响应头防止 APK 更新后出现旧 UI。
+- 文件输入使用 `WebChromeClient.onShowFileChooser` 配合 `ACTION_GET_CONTENT`（单选/多选），使附件和二维码图片选择可用。
+- `DshAndroid.saveDownload(name, mime, base64)` 在 API 29+ 通过 MediaStore 将产物写入 Android 公共 `Download/`，更旧版本写入应用专属存储。
+- Android 15+ 强制 edge-to-edge，通过按系统栏/挖孔/输入法（IME）内边距填充根容器处理。
+- 外部链接使用系统浏览器打开；硬件返回键在 WebView 历史中后退或退出。
+
+## 9. UI 渲染架构
+
+- 输入区是位于内容渲染根节点之外的常驻 DOM 子树。后台轮询绝不替换 textarea、文件输入或选区状态。
+- App 外壳拆分为 topbar/banner/content/sheet 根节点。会话/新会话视图中隐藏 topbar；绿色在线指示移入会话标题行。标题行为单行；徽章行为单行横向滚动。
+- 会话视图的后台更新使用内容签名：实时阶段或相对时间变化不会重建时间线；只有相关元数据/会话数据变化时才重建内容。
+- 当内容根节点内的文本输入（例如问题的自定义答案输入框）处于焦点时，后台渲染会延后；输入区本身从不阻塞内容更新。
+- 模型、权限和附件操作是与发送/停止同一行的紧凑图标按钮。点击模型/权限打开面板，其标题和选中勾选标记反映实时当前模型/推理强度/权限；面板从最新 index 读取当前状态。
+- 产物预览是带缩放控件的模态面板（−/+/重置，25% 步进，最高 400%），图片/文本/HTML 支持双指缩放。预览 DOM 不会被后台轮询重建。
+- 离线/本地渲染栈使用无框架的原生 DOM 辅助函数（`h`）；Markdown 通过使用文本节点的安全子集渲染器渲染。
+
+## 10. 安全模型
+
+- 配对密钥是信任根；OSS 对象在上传前加密，Host 不依赖 Bucket 私密性来保证机密性。
+- 只有 `bootstrap.json` 是 public-read；其内容是密文。拥有密文但没有配对密钥的攻击者无法恢复 STS 凭据。
+- STS 限制凭据生命周期；角色/权限限定在 Bucket/前缀内。生成的开通脚本仅在开通期间临时附加 `AliyunOSSFullAccess`，随后分离。
+- Android App 的 HTML 产物预览使用不包含 `allow-same-origin` 的沙箱，防止产物脚本读取 App 存储/配对密钥。它仍可运行自己的脚本和网络请求。
+- 凭据 JSON 以 0600 权限存储在 `$DSH_HOME/dsh-oss-mobile` 下；配对密钥/状态同样是 0600。
+- 配对密钥由同一设备的所有手机共享；没有按手机维度的吊销列表。轮换密钥会使所有现有手机失效。
+
+## 11. 失败模式与限制
+
+- DSH/电脑离线：Host 停止刷新 STS/index；手机在 Host 恢复并重写 bootstrap 之前保持离线。配对数据会保留。
+- STS 过期：Host 在到期前刷新；App 在接近到期或遇到 403 时刷新 bootstrap。
+- OSS 请求失败/网络变化：UI 保留最后已知状态，在下一次轮询时重试，并显示错误/toast。
+- 命令投递在 Host 崩溃时不保证恰好一次：命令执行后被删除；如果 Host 在删除前崩溃，重试可能重复非幂等操作。命令结果在 `index.json` 中限制为 30 条。
+- 只同步最新 40 个普通会话；归档会话隐藏；subagent/侧会话不显示。
+- 没有 App 内实时摄像头二维码扫码；没有任意队列编辑/删除/分叉（fork）；没有目标编辑；时间线中不内联预览图片。
+- 多台手机共享同一个配对密钥，不存在按设备维度的身份/吊销列表。
+
+## 12. 构建、测试与发布
+
+- `cd dsh-oss-mobile && npm test` 运行 Node 测试套件（加密、时间线/隐私、凭据解析/导入、竞态、队列、实时阶段、Token 用量、Workspaces、命令、Client 处理结果同步、STS 有效期）。
+- `cd android && ./build.sh` 需要 JDK 11+（推荐 JDK 17+）、Android SDK Platform 37 和 Build-Tools 37+；输出 `DSH-Mobile.apk`。
+- APK 和源码通过仓库分发；Release 由带标签的提交创建并附加 APK（`dist/DSH-Mobile.apk`）。
+- 插件索引及上架方式见 [MARKET.zh.md](MARKET.zh.md)；DSH 当前没有内置的官方统一插件市场，而是使用自定义插件索引。

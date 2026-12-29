@@ -1,5 +1,7 @@
 # DSH OSS Mobile — Architecture and Implementation
 
+English | [中文](ARCHITECTURE.zh.md)
+
 This document describes how the DSH Host plugin, Aliyun OSS transport and Android app fit together. It is intentionally sanitized: no account IDs, bucket names, device IDs, pairing keys or host paths are included.
 
 ## 1. Goals and non-goals
@@ -63,7 +65,7 @@ The phone never talks to the computer directly. It reads encrypted state from OS
 - `lib/crypto.js` — AES-256-GCM JSON/binary envelopes with AAD binding.
 - `lib/credential.js` — credential file/text parsing, private state/credential storage, settings resolution, pairing-key rotation.
 - `lib/qr.js` / `lib/util.js` — QR SVG generation, MIME guessing, LAN helper utilities.
-- `client.js` — DSH Web Client settings page (`OSS 手机桥`), one-click JSON import, pairing QR/link, connection tests, and local pending-card settlement poller.
+- `client.js` — DSH Web Client settings page (`OSS Mobile Bridge`), one-click JSON import, pairing QR/link, connection tests, and local pending-card settlement poller.
 - `pwa/public/` — browser UI source bundled into the Android WebView assets (no separate build step).
 
 ### Android shell (`android/`)
@@ -75,7 +77,7 @@ The phone never talks to the computer directly. It reads encrypted state from OS
 
 ### Provisioner (`scripts/aliyun-oneclick.sh`)
 
-Creates the fixed-name RAM user (`dshossmobile`), role (`dshossrole`), trust policy, user `sts:AssumeRole` policy, role runtime OSS policy, AccessKey, private Bucket and CORS rule. During OSS setup it temporarily attaches `AliyunOSSFullAccess` to the new user, then detaches it before printing credentials. It never removes unrelated assets or policies. The script outputs a JSON credential block that the settings page accepts via **一键凭证 JSON**.
+Creates the fixed-name RAM user (`dshossmobile`), role (`dshossrole`), trust policy, user `sts:AssumeRole` policy, role runtime OSS policy, AccessKey, private Bucket and CORS rule. During OSS setup it temporarily attaches `AliyunOSSFullAccess` to the new user, then detaches it before printing credentials. It never removes unrelated assets or policies. The script outputs a JSON credential block that the settings page accepts via **One-click credential JSON**.
 
 ## 4. Authorization and pairing
 
@@ -92,7 +94,7 @@ The Host refreshes STS when remaining validity is under 15 minutes and rewrites 
 
 ### Pairing
 
-- The pairing link/QR contains the bootstrap URL, a 32-byte AES-256-GCM pairing key, device ID/name and related bootstrap metadata.
+- The pairing link/QR uses the Android app's virtual origin (`https://appassets.local/#pair=<token>`). The token is a Base64URL JSON payload containing the bootstrap URL, a 32-byte AES-256-GCM pairing key, device ID/name and related bootstrap metadata.
 - The app stores pairings in its own local storage. Multiple phones can use the same pairing link; rotating the key invalidates all old links.
 - The app can pair by pasted link or by picking a QR image through the Android file chooser. There is no in-app live camera scanner.
 
@@ -202,3 +204,4 @@ All object payloads use AES-256-GCM. AAD binds the object to its logical identit
 - `cd dsh-oss-mobile && npm test` runs the Node test suite (crypto, timeline/privacy, credential parsing/import, races, queue, live, token usage, workspaces, commands, client settlement).
 - `cd android && ./build.sh` requires JDK 11+ (JDK 17+ recommended), Android SDK Platform 37 and Build-Tools 37+; it writes `DSH-Mobile.apk`.
 - The APK and a source archive are distributed through the repository; releases are created from tagged commits with the APK attached (`dist/DSH-Mobile.apk`).
+- Plugin index publishing is documented in [MARKET.md](MARKET.md). DSH currently has no built-in central official marketplace; a custom plugin index is hosted and shared as a URL.

@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "OSS 手机桥",
-    "description": "通过 AES-256-GCM 加密的阿里云 OSS 通道，把本 DSH Web Host 与手机 PWA 连接起来。在 设置 → OSS 手机桥 中填写凭据文件、RoleArn、Bucket、Region、Prefix，逐项执行连接测试（存储凭据 → STS → List → 读写删 → CORS），并显示配对二维码。手机 PWA 需在电脑上另用 `npx dsh-oss-mobile --port 4173` 启动。仅加密的 bootstrap 对象为 public-read；状态与命令使用短期 STS 凭证并按 ETag 增量同步；单次工具参数/结果与思考原文不会上传到手机。"
+    "description": "通过 AES-256-GCM 加密的阿里云 OSS 通道，把本 DSH Web Host 与 DSH OSS Mobile 安卓 App 连接起来。在 设置 → OSS 手机桥 中填写一键凭证 JSON 或凭据文件、RoleArn、Bucket、Region、Endpoint、Prefix 和 STS 有效期（默认 12 小时，范围 0.25–12 小时；实际有效期还受 RAM 角色 MaxSessionDuration 限制），逐项执行连接测试（凭据 → STS → List → 读写删 → CORS），并显示配对链接或二维码图片。安卓 App 直接连接 OSS；仅加密的 bootstrap 对象为 public-read，状态与命令使用 STS 凭据并按 ETag 增量同步，原始思考、工具参数与工具结果内容不会上传。手机 UI 按 Workspace 分组会话，显示累计 Token 用量/缓存命中与实时阶段，在时间线中保留 Assistant 叙述，在输入区切换模型/权限模式，上传文件，并支持以缩放方式预览图片/文本/Markdown/JSON/代码和沙箱 HTML 后下载。配对链接/二维码包含 AES-256-GCM 密钥，请妥善保密。关闭该组合包会停止 bridge 发布和手机访问；安卓 App 仍保留在手机上。",
+    "detail": "docs/DETAIL.zh.md"
   }
 }
