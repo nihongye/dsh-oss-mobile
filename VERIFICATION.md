@@ -2,7 +2,7 @@
 
 English | [中文](VERIFICATION.zh.md)
 
-Last updated: 2026-12-28
+Last updated: 2026-12-29
 
 This is a sanitized technical verification summary. It intentionally omits local paths, account identifiers, bucket names, device IDs, pairing keys and private session content.
 
@@ -62,12 +62,13 @@ This is a sanitized technical verification summary. It intentionally omits local
 
 6. **Plugin index**:
    - `market/index.json` is validated with DSH's `@deepseek-ai/dsh-plugin-market-index` parser and install-target API; the icon is an inline SVG data URL and the version source is a pinned Git commit;
-   - the index URL is served from GitHub raw over HTTPS; adding the index in a DSH Discover tab and installing through that UI is left as a manual user step and has not been exercised end-to-end in this verification.
+   - the Git install spec derived from the index was installed with pnpm 12.23 in a clean temporary project, yielding `dsh-oss-mobile` 0.2.0 with the packaged detail docs and Chinese README;
+   - the index URL is served from GitHub raw over HTTPS with HTTP 200; adding the index in a DSH Discover tab and installing through that UI is left as a manual user step and has not been exercised end-to-end in this verification.
 
 ## Not verified / limitations
 
 - No central official DSH marketplace exists in the installed DSH 0.4.0-rc.1; publishing means hosting a custom index source and sharing its URL.
-- Installing this bundle through the Discover UI has not been exercised end-to-end; no npm package has been published.
+- Installing this bundle through the Discover UI has not been exercised end-to-end; the package's Git install spec has been verified with pnpm, and no npm package has been published.
 - Live in-app camera QR scanning is not implemented; QR pairing uses a pasted link or an image picked through the Android file chooser.
 - Multi-computer switching was verified against a second snapshot bridge, not two simultaneously running Host processes.
 - Bucket CORS must pre-exist; the wizard tests it but does not modify bucket policy.

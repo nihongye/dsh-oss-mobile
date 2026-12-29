@@ -2,7 +2,7 @@
 
 [English](VERIFICATION.md) | 中文
 
-最后更新：2026-12-28
+最后更新：2026-12-29
 
 这是一份经过脱敏的技术验证摘要，刻意不包含本机路径、账号标识、Bucket 名称、设备 ID、配对密钥和私有会话内容。
 
@@ -62,12 +62,13 @@
 
 6. **插件索引**：
    - `market/index.json` 已使用 DSH 的 `@deepseek-ai/dsh-plugin-market-index` 解析器和安装目标 API 验证；图标为内联 SVG data URL，版本来源为固定提交的 Git；
-   - 索引 URL 通过 HTTPS 从 GitHub raw 提供；在 DSH「发现」标签页中添加该索引源并经由 UI 安装属于用户手动步骤，本次验证未端到端执行。
+   - 从索引推导出的 Git 安装 spec 已使用 pnpm 12.23 在干净的临时项目中安装成功，得到包含详情文档和中文 README 的 `dsh-oss-mobile` 0.2.0；
+   - 索引 URL 通过 HTTPS 从 GitHub raw 提供并返回 HTTP 200；在 DSH「发现」标签页中添加该索引源并经由 UI 安装属于用户手动步骤，本次验证未端到端执行。
 
 ## 未验证 / 限制
 
 - 当前安装的 DSH 0.4.0-rc.1 没有官方统一插件市场；上架就是托管自定义索引源并分享其 URL。
-- 经由「发现」UI 安装本组合包尚未端到端验证；未发布 npm 包。
+- 经由「发现」UI 安装本组合包尚未端到端验证；包的 Git 安装 spec 已用 pnpm 验证，且未发布 npm 包。
 - App 内未实现实时摄像头扫码；二维码配对使用粘贴链接或从 Android 文件选择器选择图片。
 - 多电脑切换是针对第二个快照 bridge 验证的，未同时运行两个 Host 进程验证。
 - Bucket CORS 必须预先存在；向导只测试，不修改 Bucket 策略。
