@@ -4,7 +4,7 @@
 
 ## DSH 有官方插件市场吗？
 
-截至 DSH `0.4.0-rc.1`，当前安装的 DSH **没有内置的官方统一插件市场**，也没有默认索引源。它提供了一个实验性的 **Custom plugin indexes（自定义插件索引）** 组合包，启用后「插件」页会出现 **发现** 标签页，用户可以在其中添加一个或多个索引源 URL。开启该组合包时，Creator 模式还会获得只读的 `plugin_market` 工具。
+截至 DSH `0.4.0-rc.2`，当前安装的 DSH **没有内置的官方统一插件市场**，也没有默认索引源。它提供了一个实验性的 **Custom plugin indexes（自定义插件索引）** 组合包，启用后「插件」页会出现 **发现** 标签页，用户可以在其中添加一个或多个索引源 URL。开启该组合包时，Creator 模式还会获得只读的 `plugin_market` 工具。
 
 因此，这里的“上架”就是：
 
@@ -23,7 +23,7 @@ https://raw.githubusercontent.com/nihongye/dsh-oss-mobile/main/market/index.json
 
 - 条目名称：`dsh-oss-mobile`
 - 来源：`https://github.com/nihongye/dsh-oss-mobile`，索引固定到具体提交，包目录为 `dsh-oss-mobile`
-- 由 `dsh-oss-mobile/package.json` 生成（当前版本 `0.2.0`），要求 DSH `>=0.3.0-0`
+- 由 `dsh-oss-mobile/package.json` 生成（当前版本 `0.2.1`），要求 DSH `>=0.3.0-0`
 - 图标：来自 `dsh-oss-mobile/icon.svg` 的内联 base64 SVG
 - DSH 推导出的安装 spec（兼容 pnpm）：`git+https://github.com/nihongye/dsh-oss-mobile.git#<commit>&path:/dsh-oss-mobile`
 

@@ -21,7 +21,7 @@ Chinese versions: [`README.zh.md`](README.zh.md), [`dsh-oss-mobile/README.zh.md`
 
 ## Plugin index (Discover)
 
-DSH 0.4.0-rc.1 has no built-in central/official plugin marketplace or default index source. It provides an experimental **Custom plugin indexes** bundle that adds a **Discover** tab to Plugins. This repository publishes its own format-1 index at:
+DSH 0.4.0-rc.2 has no built-in central/official plugin marketplace or default index source. It provides an experimental **Custom plugin indexes** bundle that adds a **Discover** tab to Plugins. This repository publishes its own format-1 index at:
 
 ```text
 https://raw.githubusercontent.com/nihongye/dsh-oss-mobile/main/market/index.json
@@ -66,7 +66,7 @@ On first launch:
 2. In the Android app, paste the pairing link or select the QR image (the app opens the Android file picker; the phone's system camera can be used to take a QR photo).
 3. Select the computer and use the app. The app connects directly to OSS and does not require the computer to serve a web page.
 
-The phone can browse sessions grouped by DSH Workspaces, see cumulative token usage/cache-hit statistics and live phase, follow the event-ordered timeline including Assistant narration between tool calls, answer approvals/questions, change model/permission mode from the composer, upload files, use `/` commands, view queued messages, and preview/download artifacts with zoom.
+The phone can browse sessions grouped by DSH Workspaces, see cumulative token usage/cache-hit statistics and live phase, follow the event-ordered timeline including Assistant narration between tool calls, model retries, terminal errors and tool failures, see approval history, answer approvals/questions from any session, change model/permission mode from the composer, upload files, use `/` commands, view queued messages, and preview/download artifacts with zoom.
 
 ### Build the Android app from source
 
@@ -87,7 +87,7 @@ The script refreshes `assets/www/` from `../dsh-oss-mobile/pwa/public/` (excludi
 - Runtime bridge state lives outside the repository in `$DSH_HOME/dsh-oss-mobile/state.json` (mode `0600`) and is never shipped.
 - The pairing link contains the AES-256-GCM key for all devices; treat it as a secret.
 - Only the per-device `bootstrap.json` object is public-read; the bucket remains private.
-- Tool arguments, tool result contents and raw reasoning text are not uploaded to the phone. Process cards contain aggregates only.
+- Tool arguments, tool result contents and raw reasoning text are not uploaded to the phone. Process cards contain aggregates plus tool failure codes/reasons (not tool result contents), and approval records carry the user-facing tool name and reason.
 
 ## Tests
 
@@ -96,7 +96,7 @@ cd dsh-oss-mobile
 npm test
 ```
 
-The suite covers crypto envelope/AAD binding, timeline privacy/order, credential parsing/import, approval/question races, queue extraction and steering, live phase tracking, cumulative token usage, workspace grouping, command paths, and settings-client synchronization.
+The suite covers crypto envelope/AAD binding, timeline privacy/order, credential parsing/import, approval/question races (including no-desktop-answerer fallback to the phone), error/retry/approval projections, queue extraction and steering, live phase tracking, cumulative token usage, workspace grouping, command paths, and settings-client synchronization.
 
 ## License
 

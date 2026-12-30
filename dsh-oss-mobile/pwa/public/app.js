@@ -1,4 +1,4 @@
-/* DSH Mobile PWA — encrypted Aliyun OSS bridge client. */
+/* DSH Mobile Android app UI — encrypted Aliyun OSS bridge client. */
 import { gcm } from './vendor/noble/ciphers/aes.js'
 import { hmac as nobleHmac } from './vendor/noble/hashes/hmac.js'
 import { sha1 as nobleSha1 } from './vendor/noble/hashes/legacy.js'
@@ -868,9 +868,7 @@ function reconcileState() {
   if (!state.index) return
   const sessions = state.index.sessions
   const pendingIds = new Set()
-  for (const session of sessions) {
-    for (const pending of session.pending || []) pendingIds.add(pending.id)
-  }
+  for (const pending of collectPending(state.index)) pendingIds.add(pending.id)
   for (const id of [...state.answerBusy]) {
     if (!pendingIds.has(id)) state.answerBusy.delete(id)
   }
@@ -1533,20 +1531,20 @@ function pairForm() {
   return h('div', { class: 'pair-add' },
     h('div', { class: 'row', style: { marginBottom: '8px' } },
       h('strong', { style: { fontSize: '14px' } }, '添加配对'),
-      h('span', { class: 'small' }, '粘贴配对链接，或扫描电脑端二维码'),
+      h('span', { class: 'small' }, '粘贴配对链接，或选择二维码图片'),
     ),
     h('textarea', {
       id: 'pair-input', 'aria-label': '配对链接或配对码',
-      placeholder: '粘贴配对链接 / 配对码，或点击下方按钮拍摄/选择二维码图片',
+      placeholder: '粘贴配对链接 / 配对码，或点击下方按钮选择二维码图片',
       value: state.pairInput,
       onInput: (event) => { state.pairInput = event.target.value },
     }),
     h('div', { class: 'pair-row', style: { marginTop: '8px' } },
       h('button', { type: 'button', class: 'primary-btn', onClick: () => { void pairFromInput() } }, '配对'),
       h('label', { class: 'chip-btn file-label' },
-        '扫描/选择二维码图片',
+        '选择二维码图片',
         h('input', {
-          type: 'file', accept: 'image/*', 'aria-label': '扫描或选择配对二维码图片',
+          type: 'file', accept: 'image/*', 'aria-label': '选择配对二维码图片',
           onChange: (event) => {
             const file = event.target.files?.[0]
             event.target.value = ''
@@ -1561,13 +1559,13 @@ function pairForm() {
 function renderPairScreen() {
   return h('div', { class: 'pair-screen' },
     h('h1', { class: 'hero' }, '连接你的 DSH 电脑'),
-    h('p', { class: 'hero-sub' }, '在电脑上启动手机 PWA 页面（npx dsh-oss-mobile），并在 DSH 的「设置 → OSS 手机桥」中生成配对二维码。状态与消息都经 AES-256-GCM 加密后通过阿里云 OSS 传输。'),
+    h('p', { class: 'hero-sub' }, '在电脑上的 DSH「设置 → OSS 手机桥」中保存配置并生成配对链接或二维码；在下方粘贴配对链接或选择二维码图片即可配对。状态与消息都经 AES-256-GCM 加密后通过阿里云 OSS 传输。'),
     h('div', { class: 'card' },
       h('h2', { class: 'section-title' }, '配对现有电脑'),
       h('ol', { class: 'steps' },
-        h('li', null, '在电脑上运行 `npx dsh-oss-mobile --port 4173` 启动手机页面。'),
-        h('li', null, '在 DSH 的「设置 → OSS 手机桥」中保存配置并生成配对二维码。'),
-        h('li', null, `用手机扫描/选择二维码图片，或粘贴配对链接完成配对（当前页面：${location.origin}）。`),
+        h('li', null, '在电脑上打开 DSH 的「设置 → OSS 手机桥」，导入 Cloud Shell 凭据并执行连接测试。'),
+        h('li', null, '在配对区域复制配对链接，或保存/展示二维码图片。'),
+        h('li', null, '在下方粘贴配对链接，或点击「选择二维码图片」；手机无需与电脑处于同一局域网。'),
       ),
       pairForm(),
       state.pairings.length > 0
@@ -1577,7 +1575,7 @@ function renderPairScreen() {
           )
         : null,
     ),
-    h('p', { class: 'small', style: { padding: '0 4px' } }, '提示：局域网 HTTP 下浏览器摄像头直播扫码不可用，请使用「扫码/选择二维码图片」拍摄二维码，或直接粘贴配对链接。'),
+    h('p', { class: 'small', style: { padding: '0 4px' } }, '提示：二维码通过系统文件选择器读取，不需要摄像头权限；也可以直接粘贴配对链接。'),
   )
 }
 
@@ -1657,7 +1655,8 @@ function renderSessionCard(index, session) {
   const meta = []
   if (session.running) meta.push(h('span', { class: 'badge running' }, '● ' + runningLabel(session)))
   if ((session.queue || []).length > 0) meta.push(h('span', { class: 'badge queue' }, `排队 ${session.queue.length}`))
-  if ((session.pending || []).length > 0) meta.push(h('span', { class: 'badge pending' }, `待处理 ${session.pending.length}`))
+  const pendingCount = pendingForSession(session.id).length
+  if (pendingCount > 0) meta.push(h('span', { class: 'badge pending' }, `待处理 ${pendingCount}`))
   if (session.model) meta.push(h('span', { class: 'badge' }, `${session.model.provider}/${session.model.model}`))
   if (session.permission?.currentValue) meta.push(h('span', { class: 'badge' }, permissionLabel(index, session.permission.currentValue)))
   const context = contextText(session.context)
@@ -1679,6 +1678,13 @@ function renderSessionCard(index, session) {
 
 function renderSessionList(index) {
   const sessions = index.sessions || []
+  const pending = collectPending(index)
+  const pendingOverview = pending.length > 0
+    ? h('div', { class: 'card pending-overview', key: 'pending-overview' },
+        h('div', { class: 'section-title', style: { marginTop: '0' } }, `等待处理 · ${pending.length}`),
+        h('div', { class: 'pending-list' }, pending.map(item => renderPendingCard(item, { showSession: true }))),
+      )
+    : null
   const head = h('div', { class: 'list-head' },
     h('h2', null, '会话'),
     h('div', { class: 'row' },
@@ -1689,6 +1695,7 @@ function renderSessionList(index) {
   if (sessions.length === 0) {
     return h('div', null,
       head,
+      pendingOverview,
       h('div', { class: 'empty' }, '电脑端还没有可展示的会话。在 DSH 中新建会话并发送一条消息后，这里会自动出现。'),
     )
   }
@@ -1696,11 +1703,13 @@ function renderSessionList(index) {
   if (!groups) {
     return h('div', null,
       head,
+      pendingOverview,
       h('div', { class: 'session-list' }, sessions.map(session => renderSessionCard(index, session))),
     )
   }
   return h('div', null,
     head,
+    pendingOverview,
     h('div', { class: 'session-groups' }, groups.map(group => {
       const collapsed = state.collapsedGroups.has(group.id)
       return h('section', { class: 'session-group', key: group.id },
@@ -1731,12 +1740,44 @@ function pendingReason(pending) {
   return pending.reason || ''
 }
 
-function renderPendingCard(pending) {
+function collectPending(index = state.index) {
+  const items = []
+  const seen = new Set()
+  const push = (pending) => {
+    if (!pending || typeof pending !== 'object' || typeof pending.id !== 'string' || seen.has(pending.id)) return
+    seen.add(pending.id)
+    items.push(pending)
+  }
+  for (const session of index?.sessions || []) {
+    for (const pending of session.pending || []) push(pending)
+  }
+  for (const pending of index?.pending || []) push(pending)
+  return items
+}
+
+function pendingForSession(sessionId) {
+  return collectPending().filter(pending => pending.sessionId === sessionId)
+}
+
+function pendingSessionLabel(pending) {
+  if (pending.sessionTitle) return pending.sessionTitle
+  const session = state.index?.sessions?.find(item => item.id === pending.sessionId)
+  if (session?.title) return session.title
+  return pending.sessionId ? String(pending.sessionId).replace(/^session-/, '').slice(0, 8) : ''
+}
+
+function pendingSessionNode(pending, showSession) {
+  if (!showSession) return null
+  return h('div', { class: 'p-session small' }, `会话：${pendingSessionLabel(pending) || '未知会话'}`)
+}
+
+function renderPendingCard(pending, options = {}) {
   if (pending.kind === 'approval') {
     const busy = state.answerBusy.has(pending.id)
     const reason = pendingReason(pending)
     return h('div', { class: 'pending-card', key: pending.id },
       h('div', { class: 'p-title' }, `需要审批 · ${pending.toolName || '工具'}`),
+      pendingSessionNode(pending, options.showSession),
       reason ? h('div', { class: 'p-reason' }, reason) : null,
       h('div', { class: 'p-actions' },
         h('button', { type: 'button', class: 'primary-btn', disabled: busy, onClick: () => { void answerApproval(pending, 'allowed-once') } }, busy ? '处理中…' : '批准'),
@@ -1796,6 +1837,7 @@ function renderPendingCard(pending) {
   })
   return h('div', { class: 'pending-card', key: pending.id },
     h('div', { class: 'p-title' }, '需要回答'),
+    pendingSessionNode(pending, options.showSession),
     ...items,
     h('div', { class: 'p-actions' },
       h('button', { type: 'button', class: 'primary-btn', disabled: busy, onClick: () => { void answerQuestion(pending) } }, busy ? '处理中…' : '提交回答'),
@@ -1808,9 +1850,11 @@ function renderProcessCard(item) {
   const summary = []
   summary.push(`${item.steps || 0} 步`)
   summary.push(`${item.toolCalls || 0} 次工具调用`)
+  if (item.toolErrorCount) summary.push(`工具失败 ${item.toolErrorCount}`)
   if (item.thinkingSegments) summary.push(`思考 ${item.thinkingSegments} 段/${item.thinkingChars || 0} 字`)
   summary.push(`耗时 ${fmtDuration(item.durationMs)}`)
   const toolEntries = Object.entries(item.toolCounts || {})
+  const toolErrors = Array.isArray(item.toolErrors) ? item.toolErrors : []
   return h('div', { class: `process-card${open ? ' open' : ''}`, key: item.id },
     h('button', { type: 'button', id: 'process-head-' + String(item.id).replace(/[^A-Za-z0-9_-]/g, '_'), class: 'process-head', onClick: () => toggleProcess(item.id), 'aria-expanded': open ? 'true' : 'false' },
       h('span', { class: 'caret' }, '▶'),
@@ -1829,6 +1873,14 @@ function renderProcessCard(item) {
           ? toolEntries.map(([name, count]) => h('span', { class: 'tool-tag', key: name }, `${name} × ${count}`))
           : h('span', { class: 'small' }, '无工具调用'),
       ),
+      item.toolErrorCount > 0 ? h('div', { class: 'process-errors' },
+        ...toolErrors.map((failure, index) => h('div', { class: 'process-error-row', key: index },
+          `工具失败 · ${failure.name || '工具'}${failure.code ? ` · ${failure.code}` : ''}${failure.reason ? `：${failure.reason}` : ''}`,
+        )),
+        item.toolErrorCount > toolErrors.length
+          ? h('div', { class: 'small' }, `另有 ${item.toolErrorCount - toolErrors.length} 个工具失败未列出`)
+          : null,
+      ) : null,
     ),
   )
 }
@@ -2010,7 +2062,74 @@ function renderMarkdown(text) {
   return fragment
 }
 
+const FAILURE_MESSAGES = {
+  AUTH: 'API 密钥无效',
+  ACCOUNT_SIGNED_OUT: '任务已因退出 DeepSeek 登录而停止。',
+  ACCOUNT_SIGN_IN_REQUIRED: '请先登录 DeepSeek，并确认请求地址支持账号认证。',
+  QUOTA: '当前请求的额度已用尽',
+  ACCOUNT_QUOTA: '当前请求的额度已用尽',
+  INTERRUPTED: 'DSH 进程在本轮完成前退出（例如被强制结束、崩溃或关闭超时），重新启动后本轮已中止。未完成的工具调用结果未知。',
+}
+
+function localizedFailure(code, message) {
+  if (code && FAILURE_MESSAGES[code]) return FAILURE_MESSAGES[code]
+  return message || code || '未知错误'
+}
+
+function approvalOutcomeLabel(outcome) {
+  if (outcome === 'allowed-once') return '已批准'
+  if (outcome === 'rejected') return '已拒绝'
+  if (outcome === 'cancelled') return '已取消'
+  return '未处理'
+}
+
+function renderErrorCard(item) {
+  const message = localizedFailure(item.code, item.message)
+  const title = item.code === 'ACCOUNT_SIGNED_OUT' || item.code === 'INTERRUPTED' ? '任务已停止' : '本轮运行失败'
+  return h('div', { class: 'error-card', role: 'status', key: `e-${item.seq}` },
+    h('div', { class: 'e-title' },
+      h('span', null, `● ${title}`),
+      item.code && item.code !== 'INTERRUPTED' ? h('code', { class: 'e-code' }, item.code) : null,
+    ),
+    message ? h('div', { class: 'e-message' }, message) : null,
+  )
+}
+
+function renderRetryCard(item) {
+  const failure = item.failure && typeof item.failure === 'object' ? item.failure : null
+  const label = item.failed
+    ? '模型请求重试失败'
+    : item.state === 'scheduled'
+      ? '等待重试模型请求'
+      : item.state === 'cancelled'
+        ? '模型请求重试已取消'
+        : '已重试模型请求'
+  const max = item.maxRetries === null || item.maxRetries === undefined ? '∞' : item.maxRetries
+  const retry = item.retry === undefined ? '?' : item.retry
+  const reason = failure ? localizedFailure(failure.code, failure.message) : ''
+  return h('div', { class: `retry-card${item.failed ? ' failed' : ''}`, key: `r-${item.id}` },
+    h('div', { class: 'r-title' }, `${label}（${retry}/${max}）`),
+    reason ? h('div', { class: 'r-detail' }, `失败原因：${reason}`) : null,
+  )
+}
+
+function renderApprovalRecord(item) {
+  const outcome = item.outcome || 'unavailable'
+  const className = outcome === 'allowed-once'
+    ? 'approval-card approved'
+    : outcome === 'rejected'
+      ? 'approval-card rejected'
+      : 'approval-card cancelled'
+  return h('div', { class: className, key: `ap-${item.id || item.seq}` },
+    h('div', { class: 'a-title' }, `审批 · ${item.toolName || '工具'} · ${approvalOutcomeLabel(outcome)}`),
+    item.reason ? h('div', { class: 'a-reason' }, item.reason) : null,
+  )
+}
+
 function renderTimelineItem(item) {
+  if (item.type === 'error') return renderErrorCard(item)
+  if (item.type === 'retry') return renderRetryCard(item)
+  if (item.type === 'approval') return renderApprovalRecord(item)
   if (item.type === 'process') return renderProcessCard(item)
   if (item.type === 'user') {
     const files = Array.isArray(item.files) ? item.files : []
@@ -2478,7 +2597,11 @@ function renderQueue(meta) {
 }
 
 function renderSessionView(index, meta, data) {
-  const pending = Array.isArray(meta.pending) ? meta.pending : []
+  const allPending = collectPending(index)
+  const pending = [
+    ...allPending.filter(item => item.sessionId === meta.id),
+    ...allPending.filter(item => item.sessionId !== meta.id),
+  ]
   const goal = meta.goal
   const sticky = h('div', { class: 'session-head-sticky' },
     h('div', { class: 's-head-row' },
@@ -2528,7 +2651,9 @@ function renderSessionView(index, meta, data) {
   return h('div', null,
     sticky,
     panel,
-    pending.length > 0 ? h('div', { class: 'pending-list', id: 'pending-list' }, pending.map(renderPendingCard)) : null,
+    pending.length > 0
+      ? h('div', { class: 'pending-list', id: 'pending-list' }, pending.map(item => renderPendingCard(item, { showSession: item.sessionId !== meta.id })))
+      : null,
     timeline,
     artifacts,
     renderQueue(meta),
@@ -2537,6 +2662,7 @@ function renderSessionView(index, meta, data) {
 }
 
 function renderNewSessionView() {
+  const pending = collectPending()
   const sticky = h('div', { class: 'session-head-sticky' },
     h('div', { class: 's-head-row' },
       h('button', {
@@ -2552,6 +2678,9 @@ function renderNewSessionView() {
   )
   return h('div', null,
     sticky,
+    pending.length > 0
+      ? h('div', { class: 'pending-list', id: 'pending-list' }, pending.map(item => renderPendingCard(item, { showSession: true })))
+      : null,
     h('div', { class: 'empty', style: { padding: '18px 12px' } }, '在下方输入消息或添加附件，发送后将在这台电脑上新建一个会话。'),
   )
 }
@@ -2613,7 +2742,7 @@ function catalogKey() {
 function backgroundContentKey() {
   if (!currentPairing()) return 'pair'
   if (!state.index) return `noindex:${state.initializing ? 1 : 0}:${state.error || ''}`
-  if (state.view === 'new') return 'new'
+  if (state.view === 'new') return JSON.stringify({ view: 'new', pending: collectPending() })
   if (state.view === 'session' && state.activeSessionId) {
     const meta = state.index.sessions.find(session => session.id === state.activeSessionId)
     if (!meta) return null
@@ -2629,7 +2758,7 @@ function backgroundContentKey() {
       tokenUsage: meta.tokenUsage || null,
       connected: state.connected === true ? '1' : state.connected === false ? '0' : '',
       queue: meta.queue || [],
-      pending: meta.pending || [],
+      pending: collectPending(),
       artifacts: meta.artifacts || [],
       sessionEtag: meta.sessionEtag || null,
       dataEtag: data?.etag || null,
@@ -2691,12 +2820,8 @@ function render(force = true) {
   }
   const nearBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 140
   const scrollY = window.scrollY
-  const activeMeta = state.view === 'session' && state.index
-    ? state.index.sessions.find(session => session.id === state.activeSessionId)
-    : null
-  const activePendingKey = activeMeta && Array.isArray(activeMeta.pending)
-    ? activeMeta.pending.map(item => item.id).join(',')
-    : ''
+  const activePending = state.view === 'session' || state.view === 'new' ? collectPending() : []
+  const activePendingKey = activePending.map(item => item.id).join(',')
   if (activePendingKey && activePendingKey !== state.lastPendingKey) state.forceScrollToPending = true
   state.lastPendingKey = activePendingKey
   const hideTopbar = state.view === 'session' || state.view === 'new'
@@ -2749,9 +2874,10 @@ function render(force = true) {
   let composerMeta = null
   if (currentPairing() && state.index) {
     if (state.view === 'new') {
-      composerMeta = { id: null, running: false, pending: [] }
+      composerMeta = { id: null, running: false, pending: collectPending() }
     } else if (state.view === 'session' && state.activeSessionId) {
-      composerMeta = state.index.sessions.find(session => session.id === state.activeSessionId) || null
+      const active = state.index.sessions.find(session => session.id === state.activeSessionId)
+      composerMeta = active ? { ...active, pending: collectPending() } : null
     }
   }
   updateComposer(composerMeta)

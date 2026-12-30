@@ -60,7 +60,7 @@ The phone never talks to the computer directly. It reads encrypted state from OS
 
 - `index.js` — registers the DSH plugin, injects required services, mounts HTTP routes under `/dsh-oss-mobile/api`, and subscribes to session/agent/workspace events.
 - `lib/bridge.js` — bridge runtime: OSS client and STS lifecycle, index/session publishing, command polling and execution, approvals/questions resolution, queue/live/token/workspace projections, artifact upload, bootstrap refresh.
-- `lib/timeline.js` — pure projections: `buildTimeline`, `summarizeEvents`, `tokenUsageFromEvents`/`normalizeTokenUsage`; safe mobile-oriented timeline; process-card aggregation.
+- `lib/timeline.js` — pure projections: `buildTimeline`, `summarizeEvents`, `tokenUsageFromEvents`/`normalizeTokenUsage`; safe mobile-oriented timeline; process-card aggregation, model retry/terminal error cards, resolved approval records and tool failure metadata.
 - `lib/oss.js` — Aliyun STS `AssumeRole` and OSS REST operations with signing, list, get/put/delete, conditional ETag requests and CORS lookup.
 - `lib/crypto.js` — AES-256-GCM JSON/binary envelopes with AAD binding.
 - `lib/credential.js` — credential file/text parsing, private state/credential storage, settings resolution, pairing-key rotation.
@@ -134,6 +134,7 @@ All object payloads use AES-256-GCM. AAD binds the object to its logical identit
 - A command poll runs every 1.2s (LIST of the commands prefix).
 - `publish` lists DSH sessions, filters subagents/archived/blank sessions, keeps the newest 40, refreshes session payloads and writes changed objects.
 - Session payloads include only timeline items plus metadata: title, model, permission, goal, context pressure, cumulative token usage, queue, active live phase, artifacts, session ETag and last sequence.
+- The top-level index also carries a top-level `pending` list of every active approval/question, including requests from sessions hidden from the phone (archived or subagent sessions); each entry names its session so the phone can answer it.
 - Live phase is derived from `agent/assistant-stream` and active tool calls: `thinking`, generating/preparing/tool phases and tool names only.
 - Commands are decrypted, executed, recorded in a bounded `commandResults` list, and deleted. Command result AADs/ids are bound to the command identity.
 
@@ -154,12 +155,12 @@ All object payloads use AES-256-GCM. AAD binds the object to its logical identit
 
 ## 7. Semantic projections
 
-- **Timeline**: chronological user messages, Assistant text (including narration attached to tool-call messages), and aggregate process cards. Tool arguments, tool results and raw reasoning text are not included. Process cards contain step count, tool call count, thinking segments/characters, duration, and per-tool counts.
+- **Timeline**: chronological user messages, Assistant text (including narration attached to tool-call messages), aggregate process cards, resolved approval records, model retry cards and terminal turn-error cards. Tool arguments, tool results and raw reasoning text are not included. Process cards contain step count, tool call count, thinking segments/characters, duration, per-tool counts, and tool failure codes/user-facing reasons (never tool result contents). Retry cards show the latest retry state, attempt/maximum count, failure message and code; terminal errors cover `turn/end` error and crash-interrupted turns, with provider AUTH diagnostics redacted.
 - **Token usage**: cumulative buckets `uncachedInputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `outputTokens`, plus derived total and cache-hit percentage. The projection uses DSH's `tokenUsage` projection when live, with an event-log fallback using the same retry/replacement rules.
 - **Sessions/workspaces**: sessions are grouped by DSH workspace registry order, archived sessions hidden by default, ungrouped sessions last, sessions ordered by update time with pinned sessions first.
 - **Queue**: `next-turn` entries are steerable via `立即发送`; `next-step` entries are already steering and shown in a separate group (`已加入当前轮` / `待下一步`).
 - **Artifacts**: presented files are content-addressed. The phone previews images, text/Markdown/JSON/code, and sandboxed HTML; HTML over 3 MiB is rejected from preview (not truncated). Downloads are always the full decrypted file.
-- **Pending approvals/questions**: the Host races phone answers against the local DSH UI; the first wins, and a resolution record is exposed for the DSH Client to settle the local pending UI.
+- **Pending approvals/questions**: the Host listens across all agent scopes, publishes pending requests both per session and in the top-level `pending` list, and races phone answers against the local DSH UI. A local chain with no desktop answerer (`unavailable` for approvals, `NO_PROVIDER` for questions) no longer settles immediately; the phone can still answer. The first answer wins, and a resolution record is exposed for the DSH Client to settle the local pending UI. Resolved approvals are also projected as timeline records.
 
 ## 8. Android shell implementation
 
@@ -178,11 +179,13 @@ All object payloads use AES-256-GCM. AAD binds the object to its logical identit
 - Background renders are deferred while a text input inside the content root is focused (for example a question's custom answer field); the composer itself never blocks content updates.
 - Model, permission and attach actions are compact icon buttons in one row with stop/send. Tapping model/permission opens a sheet whose header and selected checkmark reflect the live current model/effort/permission; the sheet reads current state from the latest index.
 - Artifact previews are a modal sheet with zoom controls (−/+/reset, 25% steps, up to 400%) and two-finger pinch for images/text/HTML. Preview DOM is not rebuilt by background polling.
+- Timeline error, retry and approval-record cards are rendered from timeline items. Pending approvals/questions from the top-level index are shown in the session list, session view and new-session view; requests belonging to another session are labelled with that session.
 - The offline/local render stack uses vanilla DOM helpers (`h`) without a framework; Markdown is rendered through a safe subset renderer using text nodes.
 
 ## 10. Security model
 
 - Pairing key is the root of trust; OSS objects are encrypted before upload, and the Host does not rely on bucket privacy for confidentiality.
+- Tool arguments, tool result contents and raw reasoning text are not uploaded. Process cards may carry tool names, failure codes and user-facing failure reasons; approval history carries the user-facing tool name and reason. These are user-facing diagnostics, not raw tool result payloads.
 - Only `bootstrap.json` is public-read; its contents are ciphertext. An attacker with the ciphertext but no pairing key cannot recover STS credentials.
 - STS limits credential lifetime; the role/permission is scoped to the bucket/prefix. The generated setup script uses a temporary `AliyunOSSFullAccess` attachment only during provisioning and detaches it.
 - The Android app's HTML artifact preview is sandboxed without `allow-same-origin`, preventing artifact scripts from reading app storage/pairing keys. It can still run its own scripts and network requests.
@@ -201,7 +204,7 @@ All object payloads use AES-256-GCM. AAD binds the object to its logical identit
 
 ## 12. Build, tests and release
 
-- `cd dsh-oss-mobile && npm test` runs the Node test suite (crypto, timeline/privacy, credential parsing/import, races, queue, live, token usage, workspaces, commands, client settlement).
+- `cd dsh-oss-mobile && npm test` runs the Node test suite (crypto, timeline/privacy, credential parsing/import, approval/question races including no-answerer fallback, error/retry/approval projections, queue, live, token usage, workspaces, commands, client settlement).
 - `cd android && ./build.sh` requires JDK 11+ (JDK 17+ recommended), Android SDK Platform 37 and Build-Tools 37+; it writes `DSH-Mobile.apk`.
 - The APK and a source archive are distributed through the repository; releases are created from tagged commits with the APK attached (`dist/DSH-Mobile.apk`).
 - Plugin index publishing is documented in [MARKET.md](MARKET.md). DSH currently has no built-in central official marketplace; a custom plugin index is hosted and shared as a URL.

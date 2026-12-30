@@ -60,8 +60,11 @@ export function apply(ctx, config = {}) {
   ctx.on('llm/models-updated', markCatalogs)
   ctx.on('llm/adapters-updated', markCatalogs)
   ctx.on('permission-presets/catalog-changed', markCatalogs)
-  ctx.on('approval/request', (request, next) => bridge.handleApproval(request, next), { prepend: true })
-  ctx.on('user-questions/request', (request, next) => bridge.handleQuestion(request, next), { prepend: true })
+  // These are agent-scoped waterfalls. The bridge is a root-level answerer, so
+  // it must receive requests for every agent/session, not only contexts that
+  // happen to match the plugin's own scope filter.
+  ctx.on('approval/request', (request, next) => bridge.handleApproval(request, next), { global: true, prepend: true })
+  ctx.on('user-questions/request', (request, next) => bridge.handleQuestion(request, next), { global: true, prepend: true })
 
   ctx.effect(() => {
     const dispose = ctx.webServer.register({

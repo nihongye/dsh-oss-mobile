@@ -10,6 +10,38 @@ function charCount(text) {
   return typeof text === 'string' ? [...text].length : 0
 }
 
+function limitText(text, max) {
+  if (typeof text !== 'string') return ''
+  return text.length > max ? `${text.slice(0, max)}…` : text
+}
+
+function normalizeFailure(failure) {
+  if (!failure || typeof failure !== 'object') {
+    return typeof failure === 'string' && failure ? { message: limitText(failure, 8000) } : null
+  }
+  const code = typeof failure.code === 'string' && failure.code ? failure.code : undefined
+  let message = typeof failure.message === 'string' ? failure.message : ''
+  // Provider AUTH diagnostics may echo a masked credential; mirror DSH Web.
+  if (code === 'AUTH') message = ''
+  return {
+    message: limitText(message, 8000),
+    ...(code ? { code } : {}),
+  }
+}
+
+function turnFailure(reason) {
+  if (!reason || typeof reason !== 'object') return null
+  if (reason.kind === 'error') return normalizeFailure(reason.error) || { message: '' }
+  if (reason.kind === 'interrupted') return { code: 'INTERRUPTED', message: '' }
+  if (reason.kind === 'aborted'
+    && reason.reason && typeof reason.reason === 'object'
+    && reason.reason.kind === 'hook'
+    && reason.reason.reason === 'deepseek-account/signed-out') {
+    return { code: 'ACCOUNT_SIGNED_OUT', message: '' }
+  }
+  return null
+}
+
 function textFromBlocks(blocks) {
   if (!Array.isArray(blocks)) return ''
   return blocks
@@ -82,6 +114,8 @@ function newActivity(event) {
     endedAt: event.time,
     stepKeys: new Set(),
     toolCalls: 0,
+    toolErrorCount: 0,
+    toolErrors: [],
     thinkingSegments: 0,
     thinkingChars: 0,
     toolCounts: {},
@@ -99,9 +133,9 @@ function flushActivity(activity, items) {
   if (!activity) return
   const steps = activity.stepKeys.size
   const meaningful = steps > 0 || activity.toolCalls > 0
-    || activity.thinkingSegments > 0 || activity.sawAssistant
+    || activity.thinkingSegments > 0 || activity.sawAssistant || activity.toolErrorCount > 0
   if (meaningful) {
-    items.push({
+    const item = {
       type: 'process',
       id: `process:${activity.startSeq}-${activity.endSeq}`,
       startSeq: activity.startSeq,
@@ -114,7 +148,12 @@ function flushActivity(activity, items) {
       thinkingSegments: activity.thinkingSegments,
       thinkingChars: activity.thinkingChars,
       toolCounts: activity.toolCounts,
-    })
+    }
+    if (activity.toolErrorCount > 0) {
+      item.toolErrorCount = activity.toolErrorCount
+      item.toolErrors = activity.toolErrors
+    }
+    items.push(item)
   }
 }
 
@@ -131,6 +170,9 @@ export function buildTimeline(events) {
   let activity = null
   let title = null
   let lastSeq = -1
+  const approvalById = new Map()
+  const retryById = new Map()
+  const toolCallNames = new Map()
 
   const ensureActivity = (event) => {
     if (activity === null) activity = newActivity(event)
@@ -157,10 +199,131 @@ export function buildTimeline(events) {
         current.toolCalls += 1
         const name = typeof data.name === 'string' && data.name ? data.name : 'unknown'
         current.toolCounts[name] = (current.toolCounts[name] || 0) + 1
+        if (typeof data.callId === 'string' && data.callId) toolCallNames.set(data.callId, name)
         break
       }
       case 'tool/result': {
-        if (activity !== null) touch(activity, event)
+        const failure = data.error && typeof data.error === 'object'
+          ? data.error
+          : (data.message?.isError === true ? { code: 'ERROR' } : null)
+        const aborted = failure && failure.code === 'ABORTED'
+        if (failure && !aborted && activity === null) activity = newActivity(event)
+        if (activity !== null) {
+          touch(activity, event)
+          if (failure && !aborted) {
+            activity.toolErrorCount += 1
+            if (activity.toolErrors.length < 8) {
+              const callId = data.message?.toolCallId
+              const name = (typeof callId === 'string' && toolCallNames.get(callId)) || '工具'
+              if (typeof callId === 'string') toolCallNames.delete(callId)
+              activity.toolErrors.push({
+                name,
+                ...(typeof failure.code === 'string' && failure.code ? { code: failure.code } : {}),
+                ...(typeof failure.reason === 'string' && failure.reason ? { reason: limitText(failure.reason, 2000) } : {}),
+              })
+            }
+          }
+        }
+        break
+      }
+      case 'approval/asked': {
+        const id = typeof data.id === 'string' ? data.id : ''
+        if (!id) break
+        approvalById.set(id, {
+          toolName: typeof data.toolName === 'string' && data.toolName ? data.toolName : '工具',
+          ...(typeof data.reason === 'string' && data.reason ? { reason: limitText(data.reason, 4000) } : {}),
+        })
+        // End the current process card before the approval row so timeline
+        // order stays process -> approval -> later steps.
+        flushActivity(activity, items)
+        activity = null
+        break
+      }
+      case 'approval/decided': {
+        const id = typeof data.id === 'string' ? data.id : ''
+        const asked = id ? approvalById.get(id) : null
+        if (!asked) break
+        approvalById.delete(id)
+        items.push({
+          type: 'approval',
+          id,
+          seq: event.seq,
+          time: event.time,
+          toolName: asked.toolName,
+          outcome: typeof data.outcome === 'string' ? data.outcome : 'unavailable',
+          ...(asked.reason ? { reason: asked.reason } : {}),
+        })
+        break
+      }
+      case 'llm/retry': {
+        const retryId = typeof data.retryId === 'string' && data.retryId
+          ? data.retryId
+          : `turn:${data.turn}:step:${data.step}`
+        const failure = normalizeFailure(data.failure)
+        let item = retryById.get(retryId)
+        if (!item) {
+          flushActivity(activity, items)
+          activity = null
+          const maxRetries = typeof data.maxRetries === 'number'
+            ? data.maxRetries
+            : (data.mode === 'always' ? null : undefined)
+          item = {
+            type: 'retry',
+            id: retryId,
+            seq: event.seq,
+            time: event.time,
+            turn: data.turn,
+            step: data.step,
+            retry: typeof data.retry === 'number' ? data.retry : 0,
+            ...(maxRetries !== undefined ? { maxRetries } : {}),
+            ...(typeof data.delayMs === 'number' ? { delayMs: data.delayMs } : {}),
+            state: 'scheduled',
+            ...(failure ? { failure } : {}),
+          }
+          retryById.set(retryId, item)
+          items.push(item)
+        } else {
+          if (typeof data.retry === 'number') item.retry = data.retry
+          if (typeof data.maxRetries === 'number') item.maxRetries = data.maxRetries
+          if (typeof data.turn === 'number') item.turn = data.turn
+          if (typeof data.step === 'number') item.step = data.step
+          if (failure) item.failure = failure
+          item.state = 'scheduled'
+          item.failed = false
+        }
+        break
+      }
+      case 'llm/retry-started': {
+        const retryId = typeof data.retryId === 'string' ? data.retryId : ''
+        const item = retryId ? retryById.get(retryId) : null
+        if (item) item.state = 'started'
+        break
+      }
+      case 'turn/end': {
+        const reason = data.reason && typeof data.reason === 'object' ? data.reason : {}
+        for (const item of retryById.values()) {
+          if (item.turn !== data.turn) continue
+          if (reason.kind === 'error') {
+            if (item.state === 'scheduled') item.state = 'cancelled'
+            item.failed = true
+          } else if (item.state === 'scheduled') {
+            item.state = 'cancelled'
+          }
+        }
+        const failure = turnFailure(reason)
+        if (failure) {
+          flushActivity(activity, items)
+          activity = null
+          items.push({
+            type: 'error',
+            id: `error:${event.seq}`,
+            seq: event.seq,
+            time: event.time,
+            turn: data.turn,
+            message: failure.message,
+            ...(failure.code ? { code: failure.code } : {}),
+          })
+        }
         break
       }
       case 'step/end': {

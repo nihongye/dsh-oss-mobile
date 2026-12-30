@@ -294,6 +294,152 @@ test('question race: phone answer wins and returns the structured batch', async 
   assert.deepEqual(resolutions.items[0].answer, { answers: [{ id: 'q1', selected: ['Yes'] }] })
 })
 
+test('approval race keeps waiting when the local chain has no answerer', async () => {
+  const bridge = new Bridge({ logger: { warn() {} } }, {}, { pairingKey: randomBytes(32).toString('base64url') })
+  bridge.started = true
+  bridge.current = {
+    configured: true,
+    abort: new AbortController(),
+    timers: new Set(),
+    settings: { effective: { deviceId: 'abcdef123456', effectivePrefix: 'p/abcdef123456/' } },
+  }
+  const pending = bridge.handleApproval(
+    { agent: { session: { id: 's1' } }, toolName: 'bash', callId: 'c1', reason: 'why' },
+    () => Promise.resolve('unavailable'),
+  )
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(bridge.pending.size, 1)
+  const entry = [...bridge.pending.values()][0]
+  entry.resolvePhone('allowed-once')
+  assert.equal(await pending, 'allowed-once')
+  assert.equal(bridge.pending.size, 0)
+})
+
+test('question race keeps waiting when the local chain has no provider', async () => {
+  const bridge = new Bridge({ logger: { warn() {} } }, {}, { pairingKey: randomBytes(32).toString('base64url') })
+  bridge.started = true
+  bridge.current = {
+    configured: true,
+    abort: new AbortController(),
+    timers: new Set(),
+    settings: { effective: { deviceId: 'abcdef123456', effectivePrefix: 'p/abcdef123456/' } },
+  }
+  const noProvider = Object.assign(new Error('no user-questions answerer accepted the request'), { code: 'NO_PROVIDER' })
+  const request = {
+    agent: { session: { id: 's2' } },
+    questions: [{ id: 'q1', question: 'Proceed?', options: [{ label: 'Yes' }, { label: 'No' }] }],
+  }
+  const result = bridge.handleQuestion(request, () => Promise.reject(noProvider))
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(bridge.pending.size, 1)
+  const entry = [...bridge.pending.values()][0]
+  entry.resolvePhone({ answers: [{ id: 'q1', selected: ['Yes'] }] })
+  assert.deepEqual(await result, { answers: [{ id: 'q1', selected: ['Yes'] }] })
+  assert.equal(bridge.pending.size, 0)
+})
+
+test('timeline shows resolved approvals and tool failures without tool payloads', () => {
+  const timeline = buildTimeline([
+    { seq: 1, type: 'approval/asked', time: 1, data: { id: 'a1', toolName: 'bash', callId: 'c-approval', reason: 'escalate sandbox' } },
+    { seq: 2, type: 'approval/decided', time: 2, data: { id: 'a1', outcome: 'allowed-once' } },
+    { seq: 3, type: 'tool/call', time: 3, data: { turn: 1, step: 1, callId: 'c1', name: 'web_fetch', arguments: '{"secret":"SECRET_ARGS"}' } },
+    { seq: 4, type: 'tool/result', time: 4, data: {
+      turn: 1, step: 1,
+      message: { toolCallId: 'c1', isError: true, content: [{ type: 'text', text: 'SECRET_TOOL_RESULT' }] },
+      error: { name: 'WebError', code: 'WEB_PROVIDER_ERROR', reason: 'upstream failed' },
+    } },
+  ])
+  const approval = timeline.items.find(item => item.type === 'approval')
+  assert.deepEqual(approval, {
+    type: 'approval', id: 'a1', seq: 2, time: 2, toolName: 'bash', outcome: 'allowed-once', reason: 'escalate sandbox',
+  })
+  const process = timeline.items.find(item => item.type === 'process')
+  assert.equal(process.toolCalls, 1)
+  assert.equal(process.toolErrorCount, 1)
+  assert.deepEqual(process.toolErrors, [{ name: 'web_fetch', code: 'WEB_PROVIDER_ERROR', reason: 'upstream failed' }])
+  const serialized = JSON.stringify(timeline)
+  assert.equal(serialized.includes('SECRET_ARGS'), false)
+  assert.equal(serialized.includes('SECRET_TOOL_RESULT'), false)
+})
+
+test('timeline shows model retries and terminal errors, redacting AUTH diagnostics', () => {
+  const timeline = buildTimeline([
+    { seq: 1, type: 'assistant/attempt', time: 1, data: { turn: 1, step: 1, stream: [] } },
+    { seq: 2, type: 'llm/retry', time: 2, data: {
+      retryId: 'r1', turn: 1, step: 1, provider: 'p', mode: 'normal', policyKey: 'k',
+      retry: 1, maxRetries: 3, delayMs: 50,
+      failure: { code: 'INVALID_REQUEST', message: 'bad characters in message' },
+    } },
+    { seq: 3, type: 'llm/retry-started', time: 3, data: { retryId: 'r1', turn: 1, step: 1, retry: 1 } },
+    { seq: 4, type: 'assistant/attempt', time: 4, data: { turn: 1, step: 1, stream: [] } },
+    { seq: 5, type: 'turn/end', time: 5, data: { turn: 1, reason: { kind: 'error', error: { code: 'INVALID_REQUEST', message: 'bad characters in message' } } } },
+  ])
+  const retry = timeline.items.find(item => item.type === 'retry')
+  assert.equal(retry.state, 'started')
+  assert.equal(retry.failed, true)
+  assert.equal(retry.retry, 1)
+  assert.equal(retry.maxRetries, 3)
+  assert.equal(retry.failure.message, 'bad characters in message')
+  const error = timeline.items.find(item => item.type === 'error')
+  assert.equal(error.code, 'INVALID_REQUEST')
+  assert.equal(error.message, 'bad characters in message')
+
+  const auth = buildTimeline([
+    { seq: 1, type: 'turn/end', time: 1, data: { turn: 1, reason: { kind: 'error', error: { code: 'AUTH', message: 'Bearer SECRET_AUTH_DIAGNOSTIC' } } } },
+  ])
+  const authError = auth.items.find(item => item.type === 'error')
+  assert.equal(authError.code, 'AUTH')
+  assert.equal(authError.message, '')
+  assert.equal(JSON.stringify(auth).includes('SECRET_AUTH_DIAGNOSTIC'), false)
+})
+
+test('published index includes pending requests from sessions hidden from the phone', async () => {
+  const key = randomBytes(32).toString('base64url')
+  const bridge = new Bridge({
+    logger: { warn() {} },
+    sessionController: { async list() { return { items: [] } } },
+  }, {}, { pairingKey: key, deviceId: 'abcdef123456', deviceName: 'host', config: {} })
+  bridge.started = true
+  const writes = []
+  const runtime = {
+    configured: true,
+    abort: new AbortController(),
+    settings: { effective: { deviceId: 'abcdef123456', deviceName: 'host', effectivePrefix: 'p/abcdef123456/' } },
+    oss: {
+      async putObject(objectKey, body) {
+        writes.push({ key: objectKey, body })
+        return { etag: 'index-etag' }
+      },
+    },
+    publishing: false,
+    publishAgain: false,
+    indexHash: null,
+    indexEtag: null,
+    lastIndexSessionCount: 0,
+    lastSyncAt: 0,
+    lastError: null,
+    running: true,
+    sessionCache: new Map(),
+    catalogsDirty: false,
+  }
+  bridge.current = runtime
+  bridge.ensureSts = async () => {}
+  bridge.syncCatalogs = async () => ({})
+  bridge.pending.set('ap-hidden', {
+    id: 'ap-hidden', kind: 'approval', sessionId: 'session-hidden',
+    toolName: 'bash', reason: 'escalate sandbox', createdAt: Date.now(),
+  })
+  await bridge.publish(runtime)
+  const indexWrite = writes.find(entry => entry.key.endsWith('index.json'))
+  assert.ok(indexWrite)
+  const published = decryptJson(key, 'index', indexWrite.body)
+  assert.equal(published.sessions.length, 0)
+  assert.equal(published.pending.length, 1)
+  assert.equal(published.pending[0].id, 'ap-hidden')
+  assert.equal(published.pending[0].sessionId, 'session-hidden')
+  assert.equal(published.pending[0].toolName, 'bash')
+})
+
 test('timeline attaches files metadata without embedding file bytes', () => {
   const timeline = buildTimeline([
     { seq: 1, type: 'user/message', time: 1, data: { source: { kind: 'user' }, content: [

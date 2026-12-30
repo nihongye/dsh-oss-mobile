@@ -721,10 +721,26 @@ export class Bridge {
       entry.signal.addEventListener('abort', onAbort, { once: true })
       if (entry.signal.aborted) onAbort()
     })
+    const localOutcome = local.then(
+      value => ({ kind: 'local', value }),
+      error => ({ kind: 'local-error', error }),
+    )
+    // A local DSH chain without an answerer resolves immediately with
+    // "unavailable" (approvals) or rejects with NO_PROVIDER (questions).
+    // Those are not user decisions: keep the request pending so the phone can
+    // still answer when no desktop Client is connected.
+    const localCandidate = localOutcome.then(result => {
+      if (result.kind === 'local-error') {
+        if (entry.kind === 'question' && result.error?.code === 'NO_PROVIDER') return new Promise(() => {})
+        return result
+      }
+      if (entry.kind === 'approval' && result.value === 'unavailable') return new Promise(() => {})
+      return result
+    })
     try {
       const candidates = [
         phone.then(value => ({ kind: 'phone', value })),
-        local.then(value => ({ kind: 'local', value }), error => ({ kind: 'local-error', error })),
+        localCandidate,
         stop,
       ]
       if (aborted) candidates.push(aborted)
@@ -1270,6 +1286,11 @@ export class Bridge {
         })
       }
 
+      const pendingAll = this.pendingView().map(entry => {
+        const known = indexSessions.find(session => session.id === entry.sessionId)
+        return known?.title ? { ...entry, sessionTitle: known.title } : entry
+      })
+
       const content = {
         v: 1,
         device: {
@@ -1278,6 +1299,7 @@ export class Bridge {
         },
         catalogs,
         sessions: indexSessions,
+        pending: pendingAll,
         ...(workspaceState.available ? {
           workspaces: workspaceState.workspaces,
           archivedSessionIds: workspaceState.archivedSessionIds,

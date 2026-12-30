@@ -60,7 +60,7 @@
 
 - `index.js` — 注册 DSH 插件，注入所需服务，在 `/dsh-oss-mobile/api` 下挂载 HTTP 路由，并订阅会话/Agent/Workspace 事件。
 - `lib/bridge.js` — bridge 运行时：OSS 客户端与 STS 生命周期、index/session 发布、命令轮询与执行、审批/问答处理、队列/实时阶段/Token/Workspace 投影、产物上传、bootstrap 刷新。
-- `lib/timeline.js` — 纯投影：`buildTimeline`、`summarizeEvents`、`tokenUsageFromEvents`/`normalizeTokenUsage`；面向手机的安全时间线；过程卡片聚合。
+- `lib/timeline.js` — 纯投影：`buildTimeline`、`summarizeEvents`、`tokenUsageFromEvents`/`normalizeTokenUsage`；面向手机的安全时间线；过程卡片聚合、模型重试/终止错误卡片、已处理审批记录和工具失败元数据。
 - `lib/oss.js` — 阿里云 STS `AssumeRole` 以及带签名的 OSS REST 操作，包括列出、获取/写入/删除、带 ETag 的条件请求和 CORS 查询。
 - `lib/crypto.js` — 带 AAD 绑定的 AES-256-GCM JSON/二进制信封。
 - `lib/credential.js` — 凭据文件/文本解析、私有状态/凭据存储、设置解析、配对密钥轮换。
@@ -134,6 +134,7 @@ Cloud Shell 中不需要管理员 AK。如果 RAM 用户已有 AccessKey，需�
 - 命令轮询每 1.2 秒运行一次（LIST commands 前缀）。
 - `publish` 列出 DSH 会话，过滤 subagent/归档/空白会话，保留最新 40 个，刷新会话负载并写入变化的对象。
 - 会话负载只包含时间线条目及元数据：标题、模型、权限、目标、上下文压力、累计 Token 用量、队列、当前实时阶段、产物、会话 ETag 和最后序号。
+- 顶层 index 还包含 `pending` 列表，列出所有活跃的审批/问答，包括手机看不到的会话（归档或 subagent 会话）中的请求；每个条目都带有所属会话，手机可直接回答。
 - 实时阶段由 `agent/assistant-stream` 和活跃工具调用推导：`thinking`、生成/准备/工具阶段，且只包含工具名称。
 - 命令解密、执行、记录到有界的 `commandResults` 列表后删除。命令结果 AAD/ID 绑定到命令身份。
 
@@ -154,12 +155,12 @@ Cloud Shell 中不需要管理员 AK。如果 RAM 用户已有 AccessKey，需�
 
 ## 7. 语义投影
 
-- **时间线**：按时间顺序的用户消息、Assistant 文本（包括附着在工具调用消息上的叙述）和聚合过程卡片。不包含工具参数、工具结果和原始思考文本。过程卡片包含步骤数、工具调用数、思考段数/字符数、耗时和各工具调用次数。
+- **时间线**：按时间顺序的用户消息、Assistant 文本（包括附着在工具调用消息上的叙述）、聚合过程卡片、已处理的审批记录、模型重试卡片和终止回合错误卡片。不包含工具参数、工具结果和原始思考文本。过程卡片包含步骤数、工具调用数、思考段数/字符数、耗时、各工具调用次数，以及工具失败代码/面向用户的原因（不含工具结果内容）。重试卡片显示最新重试状态、尝试次数/上限、失败消息和代码；终止错误覆盖 `turn/end` error 和崩溃中断的回合，并隐藏提供方 AUTH 诊断内容。
 - **Token 用量**：累计分桶 `uncachedInputTokens`、`cacheReadTokens`、`cacheWriteTokens`、`outputTokens`，以及派生总量和缓存命中率。实时时使用 DSH 的 `tokenUsage` 投影，否则使用事件日志回退，并采用相同的重试/替换规则。
 - **会话/Workspaces**：会话按 DSH Workspace 注册表顺序分组，默认隐藏归档会话，未分组会话置后，按更新时间排序且固定会话优先。
 - **队列**：`next-turn` 条目可通过 `立即发送` 转向；`next-step` 条目已经在转向中，显示在单独分组（`已加入当前轮` / `待下一步`）。
 - **产物**：已展示文件按内容寻址。手机预览图片、文本/Markdown/JSON/代码和沙箱 HTML；超过 3 MiB 的 HTML 拒绝预览（不截断）。下载始终是完整的解密文件。
-- **待处理审批/问答**：Host 让手机回答与本地 DSH UI 竞争；先到者胜出，并暴露一条处理结果记录供 DSH Client 结束本地待处理 UI。
+- **待处理审批/问答**：Host 在所有 Agent scope 监听，将待处理请求同时发布到所属会话和顶层 `pending` 列表，并让手机回答与本地 DSH UI 竞争。本地链没有桌面回答者时（审批返回 `unavailable`，问题抛出 `NO_PROVIDER`）不再立即结束请求，手机仍可回答。先到者胜出，并暴露一条处理结果记录供 DSH Client 结束本地待处理 UI。已处理的审批还会投影为时间线记录。
 
 ## 8. Android 壳实现
 
@@ -178,11 +179,13 @@ Cloud Shell 中不需要管理员 AK。如果 RAM 用户已有 AccessKey，需�
 - 当内容根节点内的文本输入（例如问题的自定义答案输入框）处于焦点时，后台渲染会延后；输入区本身从不阻塞内容更新。
 - 模型、权限和附件操作是与发送/停止同一行的紧凑图标按钮。点击模型/权限打开面板，其标题和选中勾选标记反映实时当前模型/推理强度/权限；面板从最新 index 读取当前状态。
 - 产物预览是带缩放控件的模态面板（−/+/重置，25% 步进，最高 400%），图片/文本/HTML 支持双指缩放。预览 DOM 不会被后台轮询重建。
+- 时间线错误、重试和审批记录卡片由时间线条目渲染。顶层 index 中的待处理审批/问答会显示在会话列表、会话视图和新会话视图中；属于其他会话的请求会标注该会话名称。
 - 离线/本地渲染栈使用无框架的原生 DOM 辅助函数（`h`）；Markdown 通过使用文本节点的安全子集渲染器渲染。
 
 ## 10. 安全模型
 
 - 配对密钥是信任根；OSS 对象在上传前加密，Host 不依赖 Bucket 私密性来保证机密性。
+- 工具参数、工具结果内容和原始思考文本不会上传。过程卡片可以携带工具名称、失败代码和面向用户的失败原因；审批记录携带面向用户的工具名称和原因。这些是用户可见的诊断信息，不是原始工具结果负载。
 - 只有 `bootstrap.json` 是 public-read；其内容是密文。拥有密文但没有配对密钥的攻击者无法恢复 STS 凭据。
 - STS 限制凭据生命周期；角色/权限限定在 Bucket/前缀内。生成的开通脚本仅在开通期间临时附加 `AliyunOSSFullAccess`，随后分离。
 - Android App 的 HTML 产物预览使用不包含 `allow-same-origin` 的沙箱，防止产物脚本读取 App 存储/配对密钥。它仍可运行自己的脚本和网络请求。
@@ -201,7 +204,7 @@ Cloud Shell 中不需要管理员 AK。如果 RAM 用户已有 AccessKey，需�
 
 ## 12. 构建、测试与发布
 
-- `cd dsh-oss-mobile && npm test` 运行 Node 测试套件（加密、时间线/隐私、凭据解析/导入、竞态、队列、实时阶段、Token 用量、Workspaces、命令、Client 处理结果同步、STS 有效期）。
+- `cd dsh-oss-mobile && npm test` 运行 Node 测试套件（加密、时间线/隐私、凭据解析/导入、包括无回答者回退的审批/问答竞态、错误/重试/审批投影、队列、实时阶段、Token 用量、Workspaces、命令、Client 处理结果同步、STS 有效期）。
 - `cd android && ./build.sh` 需要 JDK 11+（推荐 JDK 17+）、Android SDK Platform 37 和 Build-Tools 37+；输出 `DSH-Mobile.apk`。
 - APK 和源码通过仓库分发；Release 由带标签的提交创建并附加 APK（`dist/DSH-Mobile.apk`）。
 - 插件索引及上架方式见 [MARKET.zh.md](MARKET.zh.md)；DSH 当前没有内置的官方统一插件市场，而是使用自定义插件索引。

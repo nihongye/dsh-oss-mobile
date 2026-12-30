@@ -4,7 +4,7 @@ English | [中文](MARKET.zh.md)
 
 ## Is there an official DSH plugin marketplace?
 
-As of DSH `0.4.0-rc.1`, the installed DSH has **no built-in central/official plugin marketplace** and no default index source. It ships an experimental **Custom plugin indexes** bundle. Once enabled, the Plugins page gains a **Discover** tab where a user adds one or more index-source URLs. DSH also exposes a read-only `plugin_market` tool in Creator mode while that bundle is on.
+As of DSH `0.4.0-rc.2`, the installed DSH has **no built-in central/official plugin marketplace** and no default index source. It ships an experimental **Custom plugin indexes** bundle. Once enabled, the Plugins page gains a **Discover** tab where a user adds one or more index-source URLs. DSH also exposes a read-only `plugin_market` tool in Creator mode while that bundle is on.
 
 Publishing a plugin therefore means:
 
@@ -23,7 +23,7 @@ https://raw.githubusercontent.com/nihongye/dsh-oss-mobile/main/market/index.json
 
 - Entry name: `dsh-oss-mobile`
 - Source: `https://github.com/nihongye/dsh-oss-mobile`, commit pinned by the index, package directory `dsh-oss-mobile`
-- Generated from `dsh-oss-mobile/package.json` (currently version `0.2.0`), requiring DSH `>=0.3.0-0`
+- Generated from `dsh-oss-mobile/package.json` (currently version `0.2.1`), requiring DSH `>=0.3.0-0`
 - Icon: inline base64 SVG from `dsh-oss-mobile/icon.svg`
 - Install spec DSH derives (pnpm-compatible): `git+https://github.com/nihongye/dsh-oss-mobile.git#<commit>&path:/dsh-oss-mobile`
 

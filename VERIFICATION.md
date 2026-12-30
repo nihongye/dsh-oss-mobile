@@ -2,30 +2,32 @@
 
 English | [中文](VERIFICATION.zh.md)
 
-Last updated: 2026-12-29
+Last updated: 2026-12-30
 
 This is a sanitized technical verification summary. It intentionally omits local paths, account identifiers, bucket names, device IDs, pairing keys and private session content.
 
 ## Components
 
-- **Host bundle**: `dsh-oss-mobile` — DSH Web Host plugin with settings page (`OSS Mobile Bridge`), pairing link/QR, bridge runtime, STS/OSS transport, timeline projection, approvals/questions, queue and live-phase publication.
-- **Android app**: `android/` — a WebView activity that bundles the UI assets from `dsh-oss-mobile/pwa/public/` and targets Android API 37 (minSdk 24). It is the supported phone distribution; `pwa/bin.mjs` is a developer preview server only.
+- **Host bundle**: `dsh-oss-mobile` — DSH Web Host plugin with settings page (`OSS Mobile Bridge`), pairing link/QR, bridge runtime, STS/OSS transport, timeline projection (errors, retries, approvals, tool failures), approvals/questions with a top-level pending list, queue and live-phase publication.
+- **Android app**: `android/` — a WebView activity that bundles the UI assets from `dsh-oss-mobile/pwa/public/` and targets Android API 37 (minSdk 24). It is the supported phone distribution; `pwa/bin.mjs` is a developer preview server only. Latest build: v1.10 (versionCode 11).
 - **Provisioner**: `scripts/aliyun-oneclick.sh` — Aliyun Cloud Shell one-shot setup for the RAM user, role, policies, AccessKey, private Bucket and CORS.
 - **Plugin index**: `market/index.json` — format-1 DSH custom plugin index for the Discover tab; `scripts/make-market-index.mjs` regenerates it from the package manifest and icon.
 
 ## Verified behavior
 
-1. **Unit tests**: 24 tests pass via `npm test`, covering:
+1. **Unit tests**: 29 tests pass via `npm test`, covering:
    - AES-256-GCM JSON/binary envelopes and AAD binding;
    - event-ordered timeline and aggregate process cards without leaking raw reasoning, tool arguments or tool results;
    - Assistant narration accompanying tool calls is preserved without leaking reasoning/tool arguments;
    - text/JSON credential file parsing and one-click JSON import/backfill with dummy fixture data;
-   - approval/question races (phone answer wins, pushes one resolution and settles the local pending UI);
+   - approval/question races (phone answer wins, pushes one resolution and settles the local pending UI), including races where the local chain has no answerer (`unavailable`/`NO_PROVIDER`) and must keep waiting for the phone;
+   - resolved approval records, tool failure metadata, model retry cards and terminal turn errors are projected without leaking tool payloads, and provider AUTH diagnostics are redacted;
+   - the published index carries a top-level pending list even when the requesting session is hidden from the phone's session list;
    - command dispatch (send/new session/slash command/upload, answer duplicates rejected, model/permission, `steerQueued`), queue extraction and assistant-stream phase tracking;
    - cumulative token usage buckets and cache-hit percentage match DSH Web (including assistant attempts and retry replacement);
-  - Workspace registry order, membership, archived and pinned identities for phone grouping;
-  - STS duration default of 12 hours and clamping to the Aliyun 0.25–12 hour range.
-  - the pairing link targets the Android app origin and carries the encrypted-OSS bootstrap payload.
+   - Workspace registry order, membership, archived and pinned identities for phone grouping;
+   - STS duration default of 12 hours and clamping to the Aliyun 0.25–12 hour range;
+   - the pairing link targets the Android app origin and carries the encrypted-OSS bootstrap payload.
 
    The Cloud Shell provisioner `scripts/aliyun-oneclick.sh` was syntax-checked, dry-run tested, and its full flow exercised with mocked `aliyun`/`oss2` commands (RAM user/role/policy/role-key creation, `MaxSessionDuration=43200`, temporary OSS policy attach/detach, Bucket/CORS path, JSON output). Live RAM provisioning was not run against the test account because the existing runtime RAM user intentionally lacks RAM administrator permissions.
 
@@ -37,7 +39,7 @@ This is a sanitized technical verification summary. It intentionally omits local
    - CORS preflight and missing-rule reporting in the connection wizard.
 
 3. **DSH compatibility**:
-   - the bundle runs on DSH `0.4.0-rc.1` (current Host) and was previously verified on `0.3.0-rc.4`;
+   - the bundle runs on DSH `0.4.0-rc.2` (current Host) and was previously verified on `0.4.0-rc.1` and `0.3.0-rc.4`;
    - `engines.dsh` is `>=0.3.0-0`, so DSH's semver check (with prereleases included) accepts 0.3.0 prereleases, 0.3.x, 0.4.x and newer;
    - DSH 0.1/0.2 are not officially supported or end-to-end verified. Static inspection of 0.1.7-rc.2 and 0.2.3-alpha.4 found the referenced service methods, but that is not a runtime guarantee.
 
@@ -46,16 +48,19 @@ This is a sanitized technical verification summary. It intentionally omits local
    - session list grouped by Workspace in the desktop registry order, ungrouped sessions last, archived sessions hidden, collapsible groups;
    - list view keeps the topbar; entering a session/new-session view hides it and moves the green online indicator into the title row; compact two-row sticky header (title/time row + one-line horizontally scrollable badges row);
    - cumulative token usage and cache-hit rate displayed in session cards and the session header;
-   - event timeline including Assistant narration, safe Markdown subset, collapsed process cards, live phase (`thinking`, generating, preparing/executing tool with tool names only);
+   - event timeline including Assistant narration, safe Markdown subset, collapsed process cards with failed tool codes/reasons, model retry cards, terminal turn-error cards and resolved approval records, plus live phase (`thinking`, generating, preparing/executing tool with tool names only);
    - model, permission and attach controls are compact icon buttons in the same row as send/stop; model/permission sheets read the live current state;
    - queued message display with `立即发送`; `steerQueued` moves the item into the already-steering group;
    - new-session creation from the phone, slash-command candidates, file attachments and uploads, approvals/questions answered from the phone;
+   - pending approvals/questions come from the top-level index and are rendered in the session list, session view and new-session view, with the originating session named for cross-session requests;
    - artifact preview for images, text/Markdown/JSON/code and sandboxed HTML (no `allow-same-origin`), with 25%-step zoom controls (up to 400%), reset and two-finger pinch; HTML over 3 MiB shows an explicit unsupported notice; text previews truncate at 512 KiB with a notice; downloads are always complete;
    - composer is persistent and outside the content render root; background polling uses a content signature so focus, text and DOM identity survive updates;
    - preview DOM survives background polling and can be closed/reopened.
+   - a headless Chromium harness loaded the updated mobile source with synthetic state and verified rendering of error, retry, AUTH-redaction, approval-record, tool-failure and global pending cards in session/list/new-session views with no page errors.
 
 5. **Android shell**:
    - targets API 37 (minSdk 24), installs and launches on an Android 17 device;
+   - v1.10 (versionCode 11) was built from the updated assets; the v1.10 APK was inspected for package metadata and bundled assets, but no Android device was attached for an install test of this build;
    - loads bundled assets from the virtual HTTPS origin `https://appassets.local`, avoiding dependency on any host web server;
    - edge-to-edge insets handled; file picker and artifact download bridge verified structurally;
    - asset responses are non-cacheable at the WebView layer so an APK update brings the latest UI assets.
@@ -67,7 +72,7 @@ This is a sanitized technical verification summary. It intentionally omits local
 
 ## Not verified / limitations
 
-- No central official DSH marketplace exists in the installed DSH 0.4.0-rc.1; publishing means hosting a custom index source and sharing its URL.
+- No central official DSH marketplace exists in the installed DSH 0.4.0-rc.2; publishing means hosting a custom index source and sharing its URL.
 - Installing this bundle through the Discover UI has not been exercised end-to-end; the package's Git install spec has been verified with pnpm, and no npm package has been published.
 - Live in-app camera QR scanning is not implemented; QR pairing uses a pasted link or an image picked through the Android file chooser.
 - Multi-computer switching was verified against a second snapshot bridge, not two simultaneously running Host processes.
