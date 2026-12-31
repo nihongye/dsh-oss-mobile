@@ -87,6 +87,15 @@ EOF
 die() { echo "error: $*" >&2; exit 1; }
 say() { echo "[dsh-oss] $*"; }
 
+run_with_timeout() {
+  local seconds="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$seconds" "$@"
+  else
+    "$@"
+  fi
+}
+
 normalize_pc_name() {
   PC_NAME="$(printf '%s' "$PC_NAME" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
   if [ -n "$PC_NAME" ]; then
@@ -151,6 +160,9 @@ cleanup() {
   if [ -n "${TMP_PY:-}" ] && [ -d "$TMP_PY" ]; then rm -rf "$TMP_PY" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 IS_INTERACTIVE=0
 if [ "$DRY_RUN" -eq 0 ] && [ "$YES" -eq 0 ]; then
@@ -364,27 +376,59 @@ if [ "$KEY_COUNT" -gt 0 ]; then
   say "note: a new AccessKey was created because --new-access-key was set; old keys were left untouched"
 fi
 
-# OSS bucket/CORS setup needs bucket-level permissions. Attach the managed
-# OSSFullAccess policy only for this run, then detach it before printing the
-# credentials. Preserve it if the account already had it attached.
-HAD_OSS_FULL="$(aliyun ram ListPoliciesForUser --UserName "$RAM_USER" 2>/dev/null | python3 -c 'import json,sys
+# Install oss2 before attaching the temporary OSS permissions. This keeps the
+# elevated permission window short and lets an interrupted pip attempt exit
+# without leaving AliyunOSSFullAccess attached.
+TMP_PY=""
+OSS2_OK=0
+if python3 -c 'import oss2' >/dev/null 2>&1; then
+  say "using preinstalled oss2 helper"
+  OSS2_OK=1
+else
+  TMP_PY="$(mktemp -d)"
+  install_oss2() {
+    local target="$1"; shift
+    rm -rf "$target"
+    mkdir -p "$target"
+    run_with_timeout 60 python3 -m pip install --quiet --disable-pip-version-check --no-input --timeout 15 --retries 1 --target "$target" "$@" oss2
+  }
+  say "installing oss2 helper (Aliyun PyPI mirror, 60s timeout)..."
+  if install_oss2 "$TMP_PY" --index-url https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com; then
+    OSS2_OK=1
+  else
+    say "mirror install failed or timed out; retrying default PyPI (60s timeout)..."
+    if install_oss2 "$TMP_PY"; then
+      OSS2_OK=1
+    fi
+  fi
+fi
+
+if [ "$OSS2_OK" -ne 1 ]; then
+  say "warning: could not install oss2; skipping automatic Bucket/CORS setup. The credential JSON is still printed below; configure the bucket and CORS manually if needed."
+else
+  # OSS bucket/CORS setup needs bucket-level permissions. Attach the managed
+  # OSSFullAccess policy only for this short run, then detach it before
+  # printing credentials. Preserve it if the account already had it attached.
+  HAD_OSS_FULL="$(aliyun ram ListPoliciesForUser --UserName "$RAM_USER" 2>/dev/null | python3 -c 'import json,sys
 try:
     d=json.load(sys.stdin)
     print("1" if any(p.get("PolicyName")=="AliyunOSSFullAccess" for p in ((d.get("Policies") or {}).get("Policy") or [])) else "0")
 except Exception:
     print("0")' || true)"
-if [ "$HAD_OSS_FULL" != "1" ]; then
-  ADDED_OSS_FULL=1
-  aliyun ram AttachPolicyToUser --PolicyName AliyunOSSFullAccess --PolicyType System --UserName "$RAM_USER" >/dev/null
-fi
+  if [ "$HAD_OSS_FULL" != "1" ]; then
+    ADDED_OSS_FULL=1
+    aliyun ram AttachPolicyToUser --PolicyName AliyunOSSFullAccess --PolicyType System --UserName "$RAM_USER" >/dev/null
+  fi
 
-say "installing oss2 helper and creating/checking Bucket and CORS..."
-TMP_PY="$(mktemp -d)"
-if python3 -m pip install --quiet --disable-pip-version-check --no-input --target "$TMP_PY" oss2; then
-  if PYTHONPATH="$TMP_PY${PYTHONPATH:+:$PYTHONPATH}" \
+  say "creating/checking Bucket and CORS..."
+  OSS2_PYTHONPATH="${PYTHONPATH:-}"
+  if [ -n "$TMP_PY" ]; then
+    OSS2_PYTHONPATH="$TMP_PY${OSS2_PYTHONPATH:+:$OSS2_PYTHONPATH}"
+  fi
+  if PYTHONPATH="$OSS2_PYTHONPATH" \
     DSH_OSS_AK="$AK_ID" DSH_OSS_SK="$AK_SECRET" DSH_OSS_REGION="$REGION" \
     DSH_OSS_BUCKET="$BUCKET" DSH_OSS_ORIGINS="$CORS_ORIGIN" \
-    python3 - <<'PY'
+    run_with_timeout 60 python3 - <<'PY'
 import os, sys
 import oss2
 
@@ -422,10 +466,8 @@ PY
   then
     OSS_OK=1
   else
-    say "warning: Bucket/CORS setup failed. The credential JSON is still printed below; configure the bucket and CORS manually if needed."
+    say "warning: Bucket/CORS setup failed or timed out. The credential JSON is still printed below; configure the bucket and CORS manually if needed."
   fi
-else
-  say "warning: could not install oss2; skipping automatic Bucket/CORS setup."
 fi
 
 # Detach the temporary managed policy before showing the credentials.
