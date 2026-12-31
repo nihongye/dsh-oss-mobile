@@ -2,15 +2,15 @@
 
 [English](VERIFICATION.md) | 中文
 
-最后更新：2026-12-30
+最后更新：2026-12-31
 
 这是一份经过脱敏的技术验证摘要，刻意不包含本机路径、账号标识、Bucket 名称、设备 ID、配对密钥和私有会话内容。
 
 ## 组件
 
-- **Host 组合包**：`dsh-oss-mobile` — DSH Web Host 插件，提供设置页（`OSS 手机桥`）、配对链接/二维码、bridge 运行时、STS/OSS 传输、时间线投影（错误、重试、审批、工具失败）、带顶层待处理列表的审批/问答、队列和实时阶段发布。
+- **Host 组合包**：`dsh-oss-mobile` — DSH Web Host 插件，提供设置页（`OSS 手机桥`）、配对链接/二维码、bridge 运行时、STS/OSS 传输、按电脑的 `pcName` 配置与审计 RoleSessionName、时间线投影（错误、重试、审批、工具失败）、带顶层待处理列表的审批/问答、队列和实时阶段发布。
 - **Android App**：`android/` — WebView Activity，打包 `dsh-oss-mobile/pwa/public/` 中的 UI 资源，目标 Android API 37（minSdk 24）。这是受支持的手机分发方式；`pwa/bin.mjs` 仅用于开发者预览。最新构建：v1.10（versionCode 11）。
-- **一键开通脚本**：`scripts/aliyun-oneclick.sh` — 在阿里云 Cloud Shell 一键创建 RAM 用户、角色、策略、AccessKey、私有 Bucket 和 CORS。
+- **一键开通脚本**：`scripts/aliyun-oneclick.sh` — 在阿里云 Cloud Shell 一键创建 RAM 用户、角色、策略、AccessKey、私有 Bucket 和 CORS；`--pc-name` 创建按电脑的身份和前缀，`--allowed-ip` 可选限制 `sts:AssumeRole`。
 - **插件索引**：`market/index.json` — 用于「发现」标签页的 DSH 格式 1 自定义插件索引；`scripts/make-market-index.mjs` 根据包清单和图标重新生成。
 
 ## 已验证行为
@@ -19,7 +19,7 @@
    - AES-256-GCM JSON/二进制信封与 AAD 绑定；
    - 按事件排序的时间线、聚合过程卡片，且不泄露原始思考、工具参数或工具结果；
    - 工具调用附带的 Assistant 叙述会保留，但不泄露思考/工具参数；
-   - 文本/JSON 凭据文件解析，以及使用虚拟测试数据的一键 JSON 导入/回填；
+   - 文本/JSON 凭据文件解析，以及使用虚拟测试数据的一键 JSON 导入/回填，包括按电脑的 `pcName` 规范化和 `RoleSessionName` 构造；
    - 审批/问答竞态（手机先作答时胜出，推送一次处理结果并结束本地待处理 UI），包括本地链没有回答者（`unavailable`/`NO_PROVIDER`）时必须继续等待手机的情况；
    - 已处理审批记录、工具失败元数据、模型重试卡片和终止回合错误会被投影，且不泄露工具负载；提供方 AUTH 诊断内容会被隐藏；
    - 即使请求所属会话不出现在手机会话列表中，发布的 index 仍包含顶层待处理请求列表；
@@ -29,7 +29,7 @@
    - STS 有效期默认 12 小时，并限制在阿里云允许的 0.25–12 小时范围内；
    - 配对链接指向 Android App 的来源，并携带加密 OSS bootstrap 负载。
 
-   Cloud Shell 开通脚本 `scripts/aliyun-oneclick.sh` 已通过语法检查、`--dry-run` 测试，并使用模拟的 `aliyun`/`oss2` 命令验证了完整流程（RAM 用户/角色/策略/角色密钥创建、`MaxSessionDuration=43200`、临时附加/分离 OSS 策略、Bucket/CORS 路径、JSON 输出）。未对测试账号执行真实 RAM 开通，因为现有运行时 RAM 用户刻意不具备 RAM 管理员权限。
+   Cloud Shell 开通脚本 `scripts/aliyun-oneclick.sh` 已通过语法检查，并在旧模式和按电脑模式下通过 `--dry-run` 测试（包括自定义前缀/基础名称以及无效 PC 名称/IP 的拒绝）。使用模拟 `aliyun` CLI 验证了按电脑模式的完整流程（RAM 用户/角色/策略/角色密钥创建、`MaxSessionDuration=43200`、临时附加/分离 OSS 策略、包含 `pcName` 和按电脑前缀的 JSON 输出）；生成的 `sts:AssumeRole` 策略包含 `IpAddress`/`acs:SourceIp` 条件。由于模拟环境没有 `oss2`，OSS 设置步骤被跳过。未对测试账号执行真实 RAM 开通，因为现有运行时 RAM 用户刻意不具备 RAM 管理员权限。当前阿里云文档中永久 AccessKey 的网络访问限制仅在控制台提供，因此脚本只校验并打印该步骤，不调用 API。
 
 2. **阿里云 STS + OSS 协议**：
    - STS `AssumeRole` 配合私有 Bucket；仅 bootstrap 对象 public-read，其余对象均为私有；
@@ -76,6 +76,7 @@
 - 经由「发现」UI 安装本组合包尚未端到端验证；包的 Git 安装 spec 已用 pnpm 验证，且未发布 npm 包。
 - App 内未实现实时摄像头扫码；二维码配对使用粘贴链接或从 Android 文件选择器选择图片。
 - 多电脑切换是针对第二个快照 bridge 验证的，未同时运行两个 Host 进程验证。
+- 按电脑模式仍会在每台电脑上使用长期 RAM AccessKey（本地没有 OIDC IdP 时的官方退路）；它缩小了影响范围并支持按电脑吊销，但没有消除 AK。旧模式共享一个 AccessKey。阿里云永久 AccessKey 的网络访问限制仅在控制台提供；`--allowed-ip` 会为 `sts:AssumeRole` 添加 `acs:SourceIp` 条件并打印控制台步骤，但未对测试账号实际执行该阿里云策略。
 - Bucket CORS 必须预先存在；向导只测试，不修改 Bucket 策略。
 - 手机端有意不提供目标编辑、任意队列编辑/删除和分叉。
 - 构建 Android APK 需要本机 Android SDK 和 JDK；APK 通过 `dist/DSH-Mobile.apk` 和 GitHub Releases 分发，不通过 npm。

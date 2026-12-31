@@ -77,17 +77,17 @@
 
 ### 一键开通脚本（`scripts/aliyun-oneclick.sh`）
 
-创建固定名称的 RAM 用户（`dshossmobile`）、角色（`dshossrole`）、信任策略、用户的 `sts:AssumeRole` 策略、角色的运行时 OSS 策略、AccessKey、私有 Bucket 和 CORS 规则。配置 OSS 期间会临时给新用户附加 `AliyunOSSFullAccess`，并在输出凭据前分离。脚本不会删除无关的资产或策略。脚本输出的 JSON 凭据块可由设置页的**一键凭证 JSON**直接接收。
+带 `--pc-name <名称>` 时，创建该电脑专用的 RAM 用户/角色/策略/AccessKey（名称追加 `-<名称>` 后缀）、用户的 `sts:AssumeRole` 策略、角色的运行时 OSS 策略、私有 Bucket 和 CORS 规则；该模式默认前缀为 `dsh-oss-mobile/<名称>`。不带 `--pc-name` 时保留旧的固定名称（`dshossmobile`、`dshossrole`、`dsh-oss-mobile-assume-role`、`dsh-oss-mobile-role`），用于单一共享部署。可选的 `--allowed-ip` 会给用户的 `sts:AssumeRole` 策略添加 `acs:SourceIp` 条件；永久 AccessKey 的网络访问限制仅在 RAM 控制台配置，脚本会在输出凭据后打印相应步骤。配置 OSS 期间会临时给新用户附加 `AliyunOSSFullAccess`，并在输出凭据前分离。脚本不会删除无关的资产或策略。脚本输出的 JSON 凭据块可由设置页的**一键凭证 JSON**直接接收；按电脑模式还会输出 `pcName`。
 
 ## 4. 授权与配对
 
 ### RAM/STS 拓扑
 
-1. Host 上存在一个拥有长期 AccessKey 的 RAM 用户。
-2. 该用户对同账号下的角色拥有 `sts:AssumeRole` 权限。
-3. 角色信任策略允许该 RAM 用户扮演它。
-4. 角色拥有针对 Bucket/前缀的限定 OSS 策略（List/Get/Put/Delete、对象 ACL、Bucket CORS 读取）。
-5. Host 按配置的 STS 有效期调用 `AssumeRole`（设置项 `stsDurationHours`，默认 12 小时，允许 0.25–12 小时，与阿里云 43200 秒上限一致）。阿里云会把实际会话截断到 RAM 角色的 `MaxSessionDuration`（合法范围 3600–43200 秒；开通脚本请求 43200 秒）。
+1. 按电脑模式下，每台电脑都有自己的 RAM 用户和长期 AccessKey（旧模式在多台电脑间共用一个 RAM 用户和 AccessKey）。
+2. 该用户对同账号下自己的角色拥有 `sts:AssumeRole` 权限（使用 `--allowed-ip` 时可额外用 `acs:SourceIp` 条件限制）。
+3. 角色信任策略只允许该 RAM 用户扮演它。
+4. 角色拥有针对 Bucket/前缀的限定 OSS 策略（List/Get/Put/Delete、对象 ACL、Bucket CORS 读取）。按电脑模式下前缀通常为 `dsh-oss-mobile/<电脑名>`，因此对象读取/写入/删除权限仅限该电脑的前缀；Bucket 级的 ListObjects/GetBucketCors 权限仍为共享。
+5. Host 按配置的 STS 有效期调用 `AssumeRole`（设置项 `stsDurationHours`，默认 12 小时，允许 0.25–12 小时，与阿里云 43200 秒上限一致），使用的 `RoleSessionName` 包含可选的 `pcName` 配置和设备 ID。阿里云会把实际会话截断到 RAM 角色的 `MaxSessionDuration`（合法范围 3600–43200 秒；开通脚本请求 43200 秒）。
 6. bootstrap 对象用配对密钥加密后以对象 ACL `public-read` 上传；Bucket 本身保持私有。
 
 Host 在剩余有效期不足 15 分钟时刷新 STS，并在刷新后立即重写 `bootstrap.json`。配置的时长只是请求值；实际到期时间从 STS 响应读回，因此角色上限较短时会自动被遵守。Android App 在本地缓存 STS 剩余不足 2 分钟或 OSS 请求返回 403 时重新拉取 bootstrap。
@@ -104,9 +104,11 @@ Host 在剩余有效期不足 15 分钟时刷新 STS，并在刷新后立即重�
 
 - region（默认 `cn-shanghai`）；
 - bucket（可选；留空自动生成 `dsh-oss-<random>`）；
-- prefix（默认 `dsh-oss-mobile`）；
+- prefix（默认 `dsh-oss-mobile`；按电脑模式为 `dsh-oss-mobile/<电脑名>`）；
 - CORS 来源（默认 `*`）；
-- 高级 RAM 用户/角色名称。
+- 电脑配置名称（`--pc-name <名称>`，可选；启用独立的 RAM 用户/角色/策略/AccessKey 和按电脑默认前缀）；
+- 可选的 `--allowed-ip <ip/cidr>`，限制 `sts:AssumeRole` 来源地址（同时打印 RAM 控制台的 AccessKey 网络访问限制步骤）；
+- 高级 RAM 用户/角色基础名称（按电脑模式下追加 `-<名称>` 后缀）。
 
 Cloud Shell 中不需要管理员 AK。如果 RAM 用户已有 AccessKey，需要传 `--new-access-key`。
 
@@ -188,6 +190,7 @@ Cloud Shell 中不需要管理员 AK。如果 RAM 用户已有 AccessKey，需�
 - 工具参数、工具结果内容和原始思考文本不会上传。过程卡片可以携带工具名称、失败代码和面向用户的失败原因；审批记录携带面向用户的工具名称和原因。这些是用户可见的诊断信息，不是原始工具结果负载。
 - 只有 `bootstrap.json` 是 public-read；其内容是密文。拥有密文但没有配对密钥的攻击者无法恢复 STS 凭据。
 - STS 限制凭据生命周期；角色/权限限定在 Bucket/前缀内。生成的开通脚本仅在开通期间临时附加 `AliyunOSSFullAccess`，随后分离。
+- 按电脑开通会隔离 RAM 用户、角色、策略、AccessKey 和前缀，使一次 AccessKey 泄露可以单独吊销；旧模式共享同一个 AccessKey。Host 会记录 `pcName` 并加入 AssumeRole 会话名，便于在 ActionTrail 中关联。
 - Android App 的 HTML 产物预览使用不包含 `allow-same-origin` 的沙箱，防止产物脚本读取 App 存储/配对密钥。它仍可运行自己的脚本和网络请求。
 - 凭据 JSON 以 0600 权限存储在 `$DSH_HOME/dsh-oss-mobile` 下；配对密钥/状态同样是 0600。
 - 配对密钥由同一设备的所有手机共享；没有按手机维度的吊销列表。轮换密钥会使所有现有手机失效。

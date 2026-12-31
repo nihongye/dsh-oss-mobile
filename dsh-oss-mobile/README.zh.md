@@ -24,15 +24,16 @@ https://raw.githubusercontent.com/nihongye/dsh-oss-mobile/main/market/index.json
 
 ## 使用方式
 
-1. 开通阿里云。最简单的方式是在阿里云 Cloud Shell 中运行仓库的 `scripts/aliyun-oneclick.sh`；它会创建 RAM 用户/角色/策略、AccessKey、私有 Bucket 和 CORS，并输出 JSON 凭据块。
+1. 开通阿里云。最简单的方式是在阿里云 Cloud Shell 中为每台电脑使用不同名称运行仓库的 `scripts/aliyun-oneclick.sh --pc-name <电脑名>`；它会为该电脑创建独立的 RAM 用户/角色/策略和 AccessKey，默认使用前缀 `dsh-oss-mobile/<电脑名>`，并输出 JSON 凭据块。不传 `--pc-name` 时保留旧的共享名称，仅适合单一部署。可选的 `--allowed-ip <ip/cidr>` 会限制该配置的 `sts:AssumeRole` 来源地址，并打印仅在 RAM 控制台完成的 AccessKey 网络访问限制步骤；请使用电脑稳定的公网出口 IP/CIDR，更换网络可能导致 AssumeRole 被拒绝。
 2. 将该目录作为 DSH 组合包安装（插件 → 添加插件，或使用 `plugin_manager` 的 `install_bundle` 指定包目录）。
-3. 打开 **设置 → OSS 手机桥**，将 Cloud Shell 输出的 JSON 粘贴到 **一键凭证 JSON**，点击 **保存并生效**。插件将其写入 `$DSH_HOME/dsh-oss-mobile/credential.json`（权限 `0600`），并填入 RoleArn/Bucket/Region/Endpoint/Prefix。仍可手动填写：凭据文件路径（文本或 JSON）、RoleArn、Bucket、Region 和 Prefix；Endpoint 留空时推导为 `oss-<region>.aliyuncs.com`。
+3. 打开 **设置 → OSS 手机桥**，将该电脑自己的 Cloud Shell JSON 粘贴到 **一键凭证 JSON**，点击 **保存并生效**。每台电脑必须使用自己的 JSON。插件将其写入 `$DSH_HOME/dsh-oss-mobile/credential.json`（权限 `0600`），填入 RoleArn/Bucket/Region/Endpoint/Prefix，并记录 `pcName`。仍可手动填写：凭据文件路径（文本或 JSON）、RoleArn、Bucket、Region 和 Prefix；Endpoint 留空时推导为 `oss-<region>.aliyuncs.com`。
 4. 点击 **测试连接**。CORS 步骤接受允许 `*` 或 Android App 虚拟来源 `https://appassets.local` 的规则（一键脚本配置 `*`）。
 5. 构建/下载 Android APK（仓库 `dist/DSH-Mobile.apk` 或 GitHub Releases）并安装到手机。在 App 中粘贴设置页的配对链接或选择二维码图片。App 直接与 OSS 通信，不需要手机 Web/局域网服务器。
 
 ## 协议与安全
 
 - **配对密钥**：32 个随机字节，只出现在配对二维码/链接中。它是所有对象的 AES-256-GCM 密钥；丢失它等同于丢失配对。
+- **按电脑独立凭据**：`--pc-name` 为一台电脑创建独立的 RAM 用户、角色、策略、AccessKey 和前缀（默认 `dsh-oss-mobile/<电脑名>`），因此某台电脑的 AccessKey 泄露时可以单独吊销，不影响其他电脑。Host 会保存配置名称、在设置页显示，并把它加入 AssumeRole 会话名用于审计。不传 `--pc-name` 的旧模式会在多台电脑间共享一个 AccessKey。阿里云目前仅在 RAM 控制台提供永久 AccessKey 的网络访问限制；`--allowed-ip` 会为 `sts:AssumeRole` 添加 `acs:SourceIp` 条件，并打印控制台配置步骤。
 - **公开对象**：只有 `<prefix>/<deviceId>/bootstrap.json` 是 public-read。它是包含当前短期 STS 凭据、Bucket/Endpoint/前缀和设备元数据的 AES-256-GCM 信封。Bucket 本身保持私有。
 - **STS**：Host 使用凭据文件中的 RAM 凭据，按 `stsDurationHours`（默认 12 小时，范围 0.25–12 小时，与阿里云 43200 秒上限一致）调用 `AssumeRole`，缓存凭据并在剩余不足 15 分钟时刷新（同时重写 bootstrap 对象）。阿里云会把实际有效期截断到 RAM 角色的 `MaxSessionDuration`（3600–43200 秒）；要获得最长受支持会话，请将角色上限设为 43200 秒。App 在凭据接近到期或请求返回 403 时从公开 bootstrap 对象刷新。
 - **基于 ETag 的状态同步**：Host 仅在明文内容变化时写入 `index.json` 和每会话 `sessions/<id>.json`；App 发送 `If-None-Match`，内容未变时收到 `304`。会话对象按需获取，且仅在 index 中 ETag 变化时获取。

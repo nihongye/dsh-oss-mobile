@@ -40,16 +40,16 @@ The fine-grained RAM setup (RAM user + role + trust policy + scoped OSS policy +
 
    ```sh
    curl -fsSL https://raw.githubusercontent.com/nihongye/dsh-oss-mobile/main/scripts/aliyun-oneclick.sh -o /tmp/aliyun-oneclick.sh
-   bash /tmp/aliyun-oneclick.sh
+   bash /tmp/aliyun-oneclick.sh --pc-name my-laptop
    ```
 
-   Press Enter to accept the defaults (region `cn-shanghai`, auto-generated bucket, prefix `dsh-oss-mobile`, CORS origin `*`), or pass flags such as `--region cn-shanghai --bucket my-bucket --yes`. The script creates/updates only its own RAM user/role/policies, a private Bucket, and CORS, and prints a JSON credential block once.
+   Run the script **once per computer with a distinct `--pc-name`**. Per-PC mode creates an independent RAM user, role, policies and AccessKey named with that suffix, and defaults the OSS prefix to `dsh-oss-mobile/<pc-name>`. Press Enter to accept the remaining defaults (region `cn-shanghai`, auto-generated bucket, per-PC prefix, CORS origin `*`), or pass flags such as `--region cn-shanghai --bucket my-bucket --yes`. Without `--pc-name` the script keeps the legacy shared names (`dshossmobile`/`dshossrole`/`dsh-oss-mobile-*`) for a single shared deployment. The optional `--allowed-ip <ip/cidr>` restricts `sts:AssumeRole` for that profile and prints the console-only AccessKey network restriction steps; use the computer's stable public egress IP/CIDR, because changing networks can cause AssumeRole to be denied until the policy is updated. The script updates only its own RAM user/role/policies, a private Bucket, and CORS, and prints a JSON credential block once.
 3. Copy that JSON and keep it private — it contains `AccessKeySecret`.
 
 ### 2. Install the DSH bundle and import the credentials
 
 1. Install `dsh-oss-mobile/` as a DSH bundle (Plugins → Add plugin, the custom plugin index's Discover tab, or the plugin manager with the package directory).
-2. Open **Settings → OSS Mobile Bridge → One-click credential JSON**, paste the JSON from Cloud Shell, and click **Save and apply**. The plugin stores it as `~/.dsh/dsh-oss-mobile/credential.json` (mode `0600`) and fills in RoleArn/Bucket/Region/Endpoint/Prefix automatically.
+2. Open **Settings → OSS Mobile Bridge → One-click credential JSON**, paste that computer's JSON from Cloud Shell, and click **Save and apply**. Each computer must import its own JSON; do not reuse another computer's credential file. The plugin stores it as `~/.dsh/dsh-oss-mobile/credential.json` (mode `0600`), fills in RoleArn/Bucket/Region/Endpoint/Prefix automatically, and records the PC profile name.
 3. Run **Test connection**. All five steps should pass (credentials → STS → List → read/write/delete → CORS).
 4. Keep DSH running on the computer. The phone does not need to reach the computer's LAN address; it communicates with OSS only.
 
@@ -85,6 +85,7 @@ The script refreshes `assets/www/` from `../dsh-oss-mobile/pwa/public/` (excludi
 - No credentials, pairing keys, device IDs, signing keys, screenshots or personal host data are committed.
 - The built APK in `dist/` and GitHub Releases contains only the app code/assets and is signed with a local debug key; the signing key itself is not committed.
 - Runtime bridge state lives outside the repository in `$DSH_HOME/dsh-oss-mobile/state.json` (mode `0600`) and is never shipped.
+- Multi-computer deployments should use one `--pc-name` profile per computer (independent RAM user, role, policies, AccessKey and prefix), so an AccessKey can be revoked without affecting the others; the Host includes the profile name in the AssumeRole session name for audit logs. The legacy mode shares one AccessKey across computers and is intended only for a single deployment.
 - The pairing link contains the AES-256-GCM key for all devices; treat it as a secret.
 - Only the per-device `bootstrap.json` object is public-read; the bucket remains private.
 - Tool arguments, tool result contents and raw reasoning text are not uploaded to the phone. Process cards contain aggregates plus tool failure codes/reasons (not tool result contents), and approval records carry the user-facing tool name and reason.

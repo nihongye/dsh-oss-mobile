@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { encryptJson, decryptJson, encryptBinary, decryptBinary, randomBytes } from '../lib/crypto.js'
 import { buildTimeline, tokenUsageFromEvents, summarizeEvents } from '../lib/timeline.js'
-import { parseCredentialFile, parseCredentialText, resolveSettings } from '../lib/credential.js'
+import { normalizePcName, parseCredentialFile, parseCredentialText, resolveSettings, roleSessionNameFor } from '../lib/credential.js'
 import { Bridge } from '../lib/bridge.js'
 
 test('AES-256-GCM JSON and binary envelopes round-trip and bind AAD', () => {
@@ -157,7 +157,8 @@ test('credential JSON paste accepts one-click script output and prefix', () => {
       bucket: 'oss-example-bucket',
       endpoint: 'oss-cn-shanghai.aliyuncs.com',
       region: 'cn-shanghai',
-      prefix: 'custom-prefix',
+      prefix: 'custom-prefix/pc1',
+      pcName: 'pc1',
     }),
     '===== END =====',
   ].join('\n'))
@@ -165,7 +166,8 @@ test('credential JSON paste accepts one-click script output and prefix', () => {
   assert.equal(parsed.roleArn, 'acs:ram::1234567890123456:role/dshossrole')
   assert.equal(parsed.bucket, 'oss-example-bucket')
   assert.equal(parsed.region, 'cn-shanghai')
-  assert.equal(parsed.prefix, 'custom-prefix')
+  assert.equal(parsed.prefix, 'custom-prefix/pc1')
+  assert.equal(parsed.pcName, 'pc1')
 })
 
 test('pasted one-click JSON becomes a private credential file and backfills config', async () => {
@@ -191,19 +193,37 @@ test('pasted one-click JSON becomes a private credential file and backfills conf
         bucket: 'oss-example-bucket',
         endpoint: 'oss-cn-shanghai.aliyuncs.com',
         region: 'cn-shanghai',
-        prefix: 'custom-prefix',
+        prefix: 'custom-prefix/pc1',
+        pcName: 'pc1',
       }),
     })
     const file = path.join(home, 'dsh-oss-mobile', 'credential.json')
     const stored = JSON.parse(fs.readFileSync(file, 'utf8'))
     assert.equal(stored.accessKeyId, 'LTAIEXAMPLE1234567890')
     assert.equal(stored.roleArn, 'acs:ram::1234567890123456:role/dshossrole')
-    assert.equal(stored.prefix, 'custom-prefix')
+    assert.equal(stored.prefix, 'custom-prefix/pc1')
+    assert.equal(stored.pcName, 'pc1')
     assert.equal(fs.statSync(file).mode & 0o777, 0o600)
     assert.equal(bridge.state.config.credentialFile, file)
     assert.equal(bridge.state.config.roleArn, 'acs:ram::1234567890123456:role/dshossrole')
     assert.equal(bridge.state.config.bucket, 'oss-example-bucket')
-    assert.equal(bridge.state.config.prefix, 'custom-prefix')
+    assert.equal(bridge.state.config.prefix, 'custom-prefix/pc1')
+    assert.equal(bridge.state.config.pcName, 'pc1')
+    await assert.rejects(
+      () => bridge.updateConfig({
+        credentialJson: JSON.stringify({
+          accessKeyId: 'LTAIEXAMPLE1234567890',
+          accessKeySecret: 'example-secret-value-1234567890',
+          roleArn: 'acs:ram::1234567890123456:role/dshossrole',
+          bucket: 'oss-example-bucket',
+          endpoint: 'oss-cn-shanghai.aliyuncs.com',
+          region: 'cn-shanghai',
+          prefix: 'custom-prefix/pc1',
+          pcName: '../bad',
+        }),
+      }),
+      /PC 名称格式无效/,
+    )
   } finally {
     if (previousHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previousHome
@@ -222,6 +242,12 @@ test('STS duration defaults to 12h and clamps to the Aliyun 12h maximum', () => 
   assert.equal(resolveSettings({}, tooLong).effective.stsDurationHours, 12)
   const tooShort = { ...base, config: { stsDurationHours: 0.01 } }
   assert.equal(resolveSettings({}, tooShort).effective.stsDurationHours, 0.25)
+  const withPc = { ...base, config: { pcName: 'work-laptop' } }
+  const effective = resolveSettings({}, withPc).effective
+  assert.equal(effective.pcName, 'work-laptop')
+  assert.equal(roleSessionNameFor(effective, 'dshoss'), 'dshoss-work-laptop-abcdef123456')
+  assert.equal(roleSessionNameFor(resolveSettings({}, base).effective, 'dshoss'), 'dshoss-abcdef123456')
+  assert.equal(normalizePcName('../bad'), '')
 })
 
 test('pairing link targets the Android app origin and carries the bootstrap payload', () => {

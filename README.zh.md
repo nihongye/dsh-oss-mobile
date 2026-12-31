@@ -40,16 +40,16 @@ https://raw.githubusercontent.com/nihongye/dsh-oss-mobile/main/market/index.json
 
    ```sh
    curl -fsSL https://raw.githubusercontent.com/nihongye/dsh-oss-mobile/main/scripts/aliyun-oneclick.sh -o /tmp/aliyun-oneclick.sh
-   bash /tmp/aliyun-oneclick.sh
+   bash /tmp/aliyun-oneclick.sh --pc-name my-laptop
    ```
 
-   按回车接受默认值（地域 `cn-shanghai`、自动生成 Bucket、前缀 `dsh-oss-mobile`、CORS 来源 `*`），或传入 `--region cn-shanghai --bucket my-bucket --yes` 等参数。脚本只创建/更新自己的 RAM 用户/角色/策略、私有 Bucket 和 CORS，并输出一次 JSON 凭据块。
+   **每台电脑使用不同的 `--pc-name` 各运行一次脚本**。按电脑模式会创建带名称后缀的独立 RAM 用户、角色、策略和 AccessKey，并默认使用前缀 `dsh-oss-mobile/<pc-name>`。按回车接受其余默认值（地域 `cn-shanghai`、自动生成 Bucket、按电脑的前缀、CORS 来源 `*`），或传入 `--region cn-shanghai --bucket my-bucket --yes` 等参数。不传 `--pc-name` 时，脚本保留旧的共享名称（`dshossmobile`/`dshossrole`/`dsh-oss-mobile-*`），只适合单一共享部署。可选的 `--allowed-ip <ip/cidr>` 会限制该配置的 `sts:AssumeRole` 来源地址，并打印仅在 RAM 控制台完成的 AccessKey 网络访问限制步骤；请使用电脑稳定的公网出口 IP/CIDR，更换网络可能导致 AssumeRole 被拒绝，需要更新策略。脚本只创建/更新自己的 RAM 用户/角色/策略、私有 Bucket 和 CORS，并输出一次 JSON 凭据块。
 3. 复制该 JSON 并妥善保密——其中包含 `AccessKeySecret`。
 
 ### 2. 安装 DSH 组合包并导入凭据
 
 1. 将 `dsh-oss-mobile/` 作为 DSH 组合包安装（插件 → 添加插件、自定义插件索引的「发现」标签页，或使用插件管理器选择该包目录）。
-2. 打开 **设置 → OSS 手机桥 → 一键凭证 JSON**，粘贴 Cloud Shell 输出的 JSON，点击 **保存并生效**。插件将其保存为 `~/.dsh/dsh-oss-mobile/credential.json`（权限 `0600`），并自动填入 RoleArn/Bucket/Region/Endpoint/Prefix。
+2. 打开 **设置 → OSS 手机桥 → 一键凭证 JSON**，粘贴**该电脑自己的** Cloud Shell JSON，点击 **保存并生效**。每台电脑必须导入属于自己的 JSON，不要复用其他电脑的凭据文件。插件将其保存为 `~/.dsh/dsh-oss-mobile/credential.json`（权限 `0600`），自动填入 RoleArn/Bucket/Region/Endpoint/Prefix，并记录电脑配置名称。
 3. 执行 **测试连接**。五个步骤（凭据 → STS → List → 读写删 → CORS）应全部通过。
 4. 保持电脑上的 DSH 运行。手机无需访问电脑的局域网地址，只与 OSS 通信。
 
@@ -84,6 +84,7 @@ chmod +x build.sh
 - 不提交任何凭据、配对密钥、设备 ID、签名密钥、截图或个人主机数据。
 - `dist/` 和 GitHub Releases 中的 APK 只包含 App 代码/资源，并使用本地调试密钥签名；签名密钥本身不提交。
 - 运行时的 bridge 状态位于仓库之外：`$DSH_HOME/dsh-oss-mobile/state.json`（权限 `0600`），不会随包分发。
+- 多电脑部署应为每台电脑使用独立的 `--pc-name` 配置（独立 RAM 用户、角色、策略、AccessKey 和前缀），这样吊销某台电脑的 AccessKey 不会影响其他电脑；Host 会把配置名称加入 AssumeRole 会话名，便于审计。旧模式会在多台电脑间共享同一个 AccessKey，仅适合单一部署。
 - 配对链接包含所有设备共用的 AES-256-GCM 密钥，应视为机密。
 - 只有每台设备的 `bootstrap.json` 对象是 public-read；Bucket 保持私有。
 - 工具参数、工具结果内容和原始思考文本不会上传到手机。过程卡片包含聚合信息及工具失败代码/原因（不包含工具结果内容），审批记录包含面向用户的工具名称和原因。

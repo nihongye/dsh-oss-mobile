@@ -2,15 +2,15 @@
 
 English | [中文](VERIFICATION.zh.md)
 
-Last updated: 2026-12-30
+Last updated: 2026-12-31
 
 This is a sanitized technical verification summary. It intentionally omits local paths, account identifiers, bucket names, device IDs, pairing keys and private session content.
 
 ## Components
 
-- **Host bundle**: `dsh-oss-mobile` — DSH Web Host plugin with settings page (`OSS Mobile Bridge`), pairing link/QR, bridge runtime, STS/OSS transport, timeline projection (errors, retries, approvals, tool failures), approvals/questions with a top-level pending list, queue and live-phase publication.
+- **Host bundle**: `dsh-oss-mobile` — DSH Web Host plugin with settings page (`OSS Mobile Bridge`), pairing link/QR, bridge runtime, STS/OSS transport, per-computer `pcName` profile and audit RoleSessionName, timeline projection (errors, retries, approvals, tool failures), approvals/questions with a top-level pending list, queue and live-phase publication.
 - **Android app**: `android/` — a WebView activity that bundles the UI assets from `dsh-oss-mobile/pwa/public/` and targets Android API 37 (minSdk 24). It is the supported phone distribution; `pwa/bin.mjs` is a developer preview server only. Latest build: v1.10 (versionCode 11).
-- **Provisioner**: `scripts/aliyun-oneclick.sh` — Aliyun Cloud Shell one-shot setup for the RAM user, role, policies, AccessKey, private Bucket and CORS.
+- **Provisioner**: `scripts/aliyun-oneclick.sh` — Aliyun Cloud Shell one-shot setup for the RAM user, role, policies, AccessKey, private Bucket and CORS; `--pc-name` creates per-computer identities/prefixes, and `--allowed-ip` optionally restricts `sts:AssumeRole`.
 - **Plugin index**: `market/index.json` — format-1 DSH custom plugin index for the Discover tab; `scripts/make-market-index.mjs` regenerates it from the package manifest and icon.
 
 ## Verified behavior
@@ -19,7 +19,7 @@ This is a sanitized technical verification summary. It intentionally omits local
    - AES-256-GCM JSON/binary envelopes and AAD binding;
    - event-ordered timeline and aggregate process cards without leaking raw reasoning, tool arguments or tool results;
    - Assistant narration accompanying tool calls is preserved without leaking reasoning/tool arguments;
-   - text/JSON credential file parsing and one-click JSON import/backfill with dummy fixture data;
+   - text/JSON credential file parsing and one-click JSON import/backfill with dummy fixture data, including per-PC `pcName` normalization and `RoleSessionName` construction;
    - approval/question races (phone answer wins, pushes one resolution and settles the local pending UI), including races where the local chain has no answerer (`unavailable`/`NO_PROVIDER`) and must keep waiting for the phone;
    - resolved approval records, tool failure metadata, model retry cards and terminal turn errors are projected without leaking tool payloads, and provider AUTH diagnostics are redacted;
    - the published index carries a top-level pending list even when the requesting session is hidden from the phone's session list;
@@ -29,7 +29,7 @@ This is a sanitized technical verification summary. It intentionally omits local
    - STS duration default of 12 hours and clamping to the Aliyun 0.25–12 hour range;
    - the pairing link targets the Android app origin and carries the encrypted-OSS bootstrap payload.
 
-   The Cloud Shell provisioner `scripts/aliyun-oneclick.sh` was syntax-checked, dry-run tested, and its full flow exercised with mocked `aliyun`/`oss2` commands (RAM user/role/policy/role-key creation, `MaxSessionDuration=43200`, temporary OSS policy attach/detach, Bucket/CORS path, JSON output). Live RAM provisioning was not run against the test account because the existing runtime RAM user intentionally lacks RAM administrator permissions.
+   The Cloud Shell provisioner `scripts/aliyun-oneclick.sh` was syntax-checked and dry-run tested in both legacy mode and per-PC mode (custom prefix/base names and invalid PC/IP rejection). Its full per-PC flow was exercised with a mocked `aliyun` CLI (RAM user/role/policy/role-key creation, `MaxSessionDuration=43200`, temporary OSS policy attach/detach, JSON output including `pcName` and per-PC prefix); the generated `sts:AssumeRole` policy document contained the `IpAddress`/`acs:SourceIp` condition. OSS setup was skipped because the mock environment had no `oss2`. Live RAM provisioning was not run against the test account because the existing runtime RAM user intentionally lacks RAM administrator permissions. The permanent-AccessKey network restriction is console-only in the current Alibaba Cloud docs, so the script validates and prints that step rather than calling an API.
 
 2. **Aliyun STS + OSS protocol**:
    - STS `AssumeRole` with a private bucket; bootstrap object public-read and all other objects private;
@@ -76,6 +76,7 @@ This is a sanitized technical verification summary. It intentionally omits local
 - Installing this bundle through the Discover UI has not been exercised end-to-end; the package's Git install spec has been verified with pnpm, and no npm package has been published.
 - Live in-app camera QR scanning is not implemented; QR pairing uses a pasted link or an image picked through the Android file chooser.
 - Multi-computer switching was verified against a second snapshot bridge, not two simultaneously running Host processes.
+- Per-computer mode still uses a long-lived RAM AccessKey on each computer (the official fallback when no OIDC IdP is available locally); it reduces blast radius and enables per-PC revocation but does not eliminate the AK. Legacy mode shares one AccessKey. Alibaba Cloud's permanent-AccessKey network restriction is console-only; `--allowed-ip` adds an `acs:SourceIp` condition to `sts:AssumeRole` and prints the console step, but live Aliyun policy behavior was not exercised against the test account.
 - Bucket CORS must pre-exist; the wizard tests it but does not modify bucket policy.
 - Goal editing, arbitrary queue edits/removal, and forking are intentionally not exposed on the phone.
 - Android builds need a local Android SDK and JDK; the APK is distributed in `dist/DSH-Mobile.apk` and via GitHub Releases, not through npm.

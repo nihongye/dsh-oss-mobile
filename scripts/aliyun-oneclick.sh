@@ -4,6 +4,9 @@
 # Run this inside Aliyun Cloud Shell (recommended) or with an admin `aliyun`
 # CLI profile. It creates a least-privilege RAM user/role, an AccessKey,
 # a private OSS bucket (unless an existing bucket is supplied), and a CORS rule.
+# With --pc-name it creates an isolated RAM user/role/policy set and a
+# per-computer default prefix (dsh-oss-mobile/<pc-name>) so each computer can
+# be revoked and audited independently.
 # The AccessKey secret is printed only once at the end, inside the JSON that
 # DSH's "一键凭证 JSON" field accepts.
 set -Eeuo pipefail
@@ -11,9 +14,15 @@ set -Eeuo pipefail
 REGION="${OSS_REGION:-cn-shanghai}"
 BUCKET="${OSS_BUCKET:-}"
 PREFIX="${OSS_PREFIX:-dsh-oss-mobile}"
+PREFIX_EXPLICIT=0
+if [ -n "${OSS_PREFIX:-}" ]; then PREFIX_EXPLICIT=1; fi
 CORS_ORIGIN="${OSS_CORS_ORIGIN:-*}"
-RAM_USER="${RAM_USER:-dshossmobile}"
-ROLE_NAME="${ROLE_NAME:-dshossrole}"
+PC_NAME="${OSS_PC_NAME:-}"
+RAM_USER_BASE="${RAM_USER:-dshossmobile}"
+ROLE_NAME_BASE="${ROLE_NAME:-dshossrole}"
+RAM_USER="$RAM_USER_BASE"
+ROLE_NAME="$ROLE_NAME_BASE"
+ALLOWED_IPS="${OSS_ALLOWED_IPS:-}"
 ASSUME_POLICY_NAME="dsh-oss-mobile-assume-role"
 ROLE_POLICY_NAME="dsh-oss-mobile-role"
 YES=0
@@ -29,24 +38,44 @@ usage() {
 Usage: aliyun-oneclick.sh [options]
 
 Provision DSH OSS Mobile in Aliyun Cloud Shell. With no --yes the script
-prompts for Region, Bucket (blank = auto-generated), Prefix, and CORS origin.
+prompts for PC name, Region, Bucket (blank = auto-generate), Prefix, CORS
+origin and optional AssumeRole source-IP restrictions.
 
 Options:
+  --pc-name <name>          Per-computer profile: create RAM user/role/policies
+                            suffixed with -<name> and default Prefix to
+                            dsh-oss-mobile/<name>. Recommended for multiple PCs
+                            (name: 1-24 chars, [a-z0-9][a-z0-9._-]*).
   --region <region>         OSS region (default: cn-shanghai)
   --bucket <name>           Existing bucket to reuse; omit to auto-create one
-  --prefix <prefix>         OSS object prefix (default: dsh-oss-mobile)
+  --prefix <prefix>         OSS object prefix (default: dsh-oss-mobile, or
+                            dsh-oss-mobile/<pc-name> in per-PC mode)
   --cors-origin <origin>    Allowed CORS origin(s), comma-separated (default: *)
-  --ram-user <name>         RAM user to create (default: dshossmobile)
-  --role-name <name>        RAM role to create (default: dshossrole)
+  --ram-user <name>         RAM user base name (default: dshossmobile)
+  --role-name <name>        RAM role base name (default: dshossrole)
+  --allowed-ip <ip/cidr>    Comma-separated source IP/CIDR allowed to call
+                            sts:AssumeRole with this profile (optional;
+                            repeatable). Use the computer's stable public
+                            egress IP/CIDR. Adds an acs:SourceIp condition to
+                            the RAM user's AssumeRole policy and prints the
+                            console-only AccessKey network restriction step.
   --new-access-key          Create another AccessKey when the RAM user already has one
   --yes, -y                 Non-interactive; accept the defaults/options above
   --dry-run                 Validate and print the plan without calling Aliyun
   --help, -h                Show this help
 
 Notes:
-  * Run only once per account unless you deliberately want another key. The
-    script updates its own role/trust/policy objects and configures CORS, but
-    it never removes other RAM policies/users or other OSS objects.
+  * For multiple computers, run once per computer with a distinct --pc-name.
+    Each run creates its own RAM user, role and policies; the printed prefix
+    defaults to dsh-oss-mobile/<pc-name>. Do not reuse the same --pc-name for
+    two computers.
+  * Without --pc-name the script keeps the legacy shared names
+    (dshossmobile/dshossrole/dsh-oss-mobile-*) and should be provisioned once.
+  * The script updates its own role/trust/policy objects and configures CORS,
+    but never removes unrelated RAM policies/users or other OSS objects.
+  * --allowed-ip restricts sts:AssumeRole for this profile. Alibaba Cloud's
+    permanent-AccessKey network restriction is configured in the RAM console;
+    the script prints the exact console steps after printing the credentials.
   * The generated AccessKey has sts:AssumeRole plus (during this run only)
     AliyunOSSFullAccess so the script can create the bucket and CORS rule.
     The temporary managed policy is detached before the script exits.
@@ -58,14 +87,39 @@ EOF
 die() { echo "error: $*" >&2; exit 1; }
 say() { echo "[dsh-oss] $*"; }
 
+normalize_pc_name() {
+  PC_NAME="$(printf '%s' "$PC_NAME" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
+  if [ -n "$PC_NAME" ]; then
+    [[ "$PC_NAME" =~ ^[a-z0-9][a-z0-9._-]{0,23}$ ]] || die "invalid PC name: $PC_NAME (use 1-24 chars: letters, digits, . _ -; start with a letter or digit)"
+    case "$PC_NAME" in *..*) die "invalid PC name: $PC_NAME" ;; esac
+  fi
+}
+
+apply_pc_profile() {
+  local suffix=""
+  if [ -n "$PC_NAME" ]; then suffix="-$PC_NAME"; fi
+  RAM_USER="${RAM_USER_BASE}${suffix}"
+  ROLE_NAME="${ROLE_NAME_BASE}${suffix}"
+  ASSUME_POLICY_NAME="dsh-oss-mobile-assume-role${suffix}"
+  ROLE_POLICY_NAME="dsh-oss-mobile-role${suffix}"
+  if [ -n "$PC_NAME" ] && [ "$PREFIX_EXPLICIT" -eq 0 ]; then
+    PREFIX="dsh-oss-mobile/${PC_NAME}"
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --region) REGION="${2:?--region needs a value}"; shift 2 ;;
     --bucket) BUCKET="${2:?--bucket needs a value}"; shift 2 ;;
-    --prefix) PREFIX="${2:?--prefix needs a value}"; shift 2 ;;
+    --prefix) PREFIX="${2:?--prefix needs a value}"; PREFIX_EXPLICIT=1; shift 2 ;;
+    --pc-name) PC_NAME="${2:?--pc-name needs a value}"; shift 2 ;;
+    --allowed-ip)
+      allowed_value="${2:?--allowed-ip needs a value}"
+      if [ -n "$ALLOWED_IPS" ]; then ALLOWED_IPS="$ALLOWED_IPS,$allowed_value"; else ALLOWED_IPS="$allowed_value"; fi
+      shift 2 ;;
     --cors-origin) CORS_ORIGIN="${2:?--cors-origin needs a value}"; shift 2 ;;
-    --ram-user) RAM_USER="${2:?--ram-user needs a value}"; shift 2 ;;
-    --role-name) ROLE_NAME="${2:?--role-name needs a value}"; shift 2 ;;
+    --ram-user) RAM_USER_BASE="${2:?--ram-user needs a value}"; shift 2 ;;
+    --role-name) ROLE_NAME_BASE="${2:?--role-name needs a value}"; shift 2 ;;
     --new-access-key) NEW_ACCESS_KEY=1; shift ;;
     --yes|-y) YES=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -98,15 +152,27 @@ cleanup() {
 }
 trap cleanup EXIT
 
+IS_INTERACTIVE=0
 if [ "$DRY_RUN" -eq 0 ] && [ "$YES" -eq 0 ]; then
   if [ -t 0 ] || [ -r /dev/tty ]; then
-    REGION="$(ask 'Region' "$REGION")"
-    BUCKET="$(ask 'Bucket (blank = auto-generate)' "$BUCKET")"
-    PREFIX="$(ask 'Prefix' "$PREFIX")"
-    CORS_ORIGIN="$(ask 'CORS origin (or comma-separated origins)' "$CORS_ORIGIN")"
+    IS_INTERACTIVE=1
   else
-    die "no interactive terminal; re-run with --yes and any desired --region/--bucket/--prefix flags"
+    die "no interactive terminal; re-run with --yes and any desired --pc-name/--region/--bucket/--prefix flags"
   fi
+fi
+
+if [ "$IS_INTERACTIVE" -eq 1 ]; then
+  PC_NAME="$(ask 'PC name (per-PC credentials; blank = legacy shared)' "$PC_NAME")"
+fi
+normalize_pc_name
+apply_pc_profile
+
+if [ "$IS_INTERACTIVE" -eq 1 ]; then
+  REGION="$(ask 'Region' "$REGION")"
+  BUCKET="$(ask 'Bucket (blank = auto-generate)' "$BUCKET")"
+  PREFIX="$(ask 'Prefix' "$PREFIX")"
+  CORS_ORIGIN="$(ask 'CORS origin (or comma-separated origins)' "$CORS_ORIGIN")"
+  ALLOWED_IPS="$(ask 'Allowed public IP/CIDR for sts:AssumeRole (optional)' "$ALLOWED_IPS")"
 fi
 
 # Normalize and validate inputs.
@@ -116,8 +182,10 @@ PREFIX="$(printf '%s' "$PREFIX" | sed 's#^/*##; s#/*$##')"
 [ -n "$PREFIX" ] || PREFIX="dsh-oss-mobile"
 [[ "$PREFIX" =~ ^[A-Za-z0-9._/-]+$ ]] || die "invalid prefix: $PREFIX"
 case "$PREFIX" in *..*|*'//'*) die "invalid prefix: $PREFIX" ;; esac
-[[ "$RAM_USER" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die "invalid RAM user name"
-[[ "$ROLE_NAME" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die "invalid RAM role name"
+[[ "$RAM_USER" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die "invalid RAM user name: $RAM_USER"
+[[ "$ROLE_NAME" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die "invalid RAM role name: $ROLE_NAME"
+[[ "$ASSUME_POLICY_NAME" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || die "invalid AssumeRole policy name: $ASSUME_POLICY_NAME"
+[[ "$ROLE_POLICY_NAME" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || die "invalid role policy name: $ROLE_POLICY_NAME"
 BUCKET="$(printf '%s' "$BUCKET" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
 BUCKET_GENERATED=0
 if [ -z "$BUCKET" ]; then
@@ -137,8 +205,27 @@ for part in parts:
 print(','.join(parts))
 PY
 )" || die "invalid CORS origin"
+ALLOWED_IP_JSON="$(python3 - "$ALLOWED_IPS" <<'PY'
+import ipaddress, json, sys
+text = sys.argv[1]
+parts = [part.strip() for part in text.replace(';', ',').split(',') if part.strip()]
+result = []
+for part in parts:
+    try:
+        result.append(str(ipaddress.ip_network(part, strict=False)))
+    except ValueError:
+        raise SystemExit(f"invalid allowed IP/CIDR: {part}")
+print(json.dumps(result))
+PY
+)" || die "invalid --allowed-ip value"
+ALLOWED_IP_DISPLAY="$(python3 -c 'import json,sys; print(", ".join(json.loads(sys.argv[1])))' "$ALLOWED_IP_JSON")"
+[ -n "$ALLOWED_IP_DISPLAY" ] || ALLOWED_IP_DISPLAY="none"
+case ", $ALLOWED_IP_DISPLAY," in
+  *", 0.0.0.0/0,"*|*", ::/0,"*) say "warning: a /0 allowed-ip entry does not restrict source addresses" ;;
+esac
 
 ENDPOINT="oss-${REGION}.aliyuncs.com"
+say "PC profile: ${PC_NAME:-legacy-shared}"
 say "Region: $REGION"
 say "Endpoint: $ENDPOINT"
 say "Bucket: $BUCKET$([ "$BUCKET_GENERATED" = "1" ] && printf ' (auto-generated)')"
@@ -146,6 +233,9 @@ say "Prefix: $PREFIX"
 say "CORS origin(s): $CORS_ORIGIN"
 say "RAM user: $RAM_USER"
 say "RAM role: $ROLE_NAME"
+say "AssumeRole policy: $ASSUME_POLICY_NAME"
+say "Role policy: $ROLE_POLICY_NAME"
+say "AssumeRole source IP restriction: $ALLOWED_IP_DISPLAY"
 
 if [ "$DRY_RUN" -eq 1 ]; then
   say "dry-run: no Aliyun resources were changed."
@@ -199,17 +289,18 @@ print(json.dumps({
 }, separators=(',', ':')))
 PY
 )"
-ASSUME_DOC="$(python3 - "$ACCOUNT_ID" "$ROLE_NAME" <<'PY'
+ASSUME_DOC="$(python3 - "$ACCOUNT_ID" "$ROLE_NAME" "$ALLOWED_IP_JSON" <<'PY'
 import json, sys
-account, role = sys.argv[1], sys.argv[2]
-print(json.dumps({
-    "Version": "1",
-    "Statement": [{
-        "Effect": "Allow",
-        "Action": "sts:AssumeRole",
-        "Resource": f"acs:ram::{account}:role/{role}",
-    }],
-}, separators=(',', ':')))
+account, role, allowed_raw = sys.argv[1], sys.argv[2], sys.argv[3]
+allowed = json.loads(allowed_raw)
+statement = {
+    "Effect": "Allow",
+    "Action": "sts:AssumeRole",
+    "Resource": f"acs:ram::{account}:role/{role}",
+}
+if allowed:
+    statement["Condition"] = {"IpAddress": {"acs:SourceIp": allowed}}
+print(json.dumps({"Version": "1", "Statement": [statement]}, separators=(',', ':')))
 PY
 )"
 ROLE_DOC="$(python3 - "$BUCKET" "$PREFIX" <<'PY'
@@ -349,10 +440,10 @@ fi
 
 # Final output is the ONLY place the secret is printed.
 printf '\n===== DSH OSS MOBILE CREDENTIAL JSON =====\n'
-python3 - "$AK_ID" "$AK_SECRET" "$ROLE_ARN" "$BUCKET" "$ENDPOINT" "$REGION" "$PREFIX" <<'PY'
+python3 - "$AK_ID" "$AK_SECRET" "$ROLE_ARN" "$BUCKET" "$ENDPOINT" "$REGION" "$PREFIX" "$PC_NAME" <<'PY'
 import json, sys
-ak, sk, role, bucket, endpoint, region, prefix = sys.argv[1:8]
-print(json.dumps({
+ak, sk, role, bucket, endpoint, region, prefix, pc_name = sys.argv[1:9]
+data = {
     "accessKeyId": ak,
     "accessKeySecret": sk,
     "roleArn": role,
@@ -360,11 +451,24 @@ print(json.dumps({
     "endpoint": endpoint,
     "region": region,
     "prefix": prefix,
-}, ensure_ascii=False, indent=2))
+}
+if pc_name:
+    data["pcName"] = pc_name
+print(json.dumps(data, ensure_ascii=False, indent=2))
 PY
 printf '===== END DSH OSS MOBILE CREDENTIAL JSON =====\n'
-printf '\nCopy the JSON above into DSH Settings -> OSS 手机桥 -> 一键凭证 JSON, then save.\n'
+printf '\nProfile: %s (RAM user %s, prefix %s).\n' "${PC_NAME:-legacy-shared}" "$RAM_USER" "$PREFIX"
+printf 'Copy the JSON above into DSH Settings -> OSS 手机桥 -> 一键凭证 JSON, then save.\n'
+printf 'Use a separate JSON for each computer; do not copy one computer state to another.\n'
 printf 'Do not share this JSON: it contains AccessKeySecret.\n'
+if [ "$ALLOWED_IP_DISPLAY" != "none" ]; then
+  printf '\nThis profile'\''s sts:AssumeRole is restricted to: %s\n' "$ALLOWED_IP_DISPLAY"
+  printf 'Optional console-only permanent-AccessKey network restriction:\n'
+  printf '  RAM console -> Identity Management -> Users -> %s -> Authentication -> AccessKeys -> %s -> Network access restriction\n' "$RAM_USER" "$AK_ID"
+  printf '  Allow public IP/CIDR: %s; enable and submit.\n' "$ALLOWED_IP_DISPLAY"
+else
+  printf '\nOptional hardening: configure AccessKey network restriction in RAM console (Users -> %s -> Authentication -> AccessKeys -> %s).\n' "$RAM_USER" "$AK_ID"
+fi
 
 if [ "$OSS_OK" -ne 1 ] || [ "$DETACH_OK" -ne 1 ]; then
   exit 1

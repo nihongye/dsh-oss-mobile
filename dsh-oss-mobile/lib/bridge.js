@@ -13,7 +13,7 @@ import {
 import { assumeRole, OssClient } from './oss.js'
 import { buildTimeline, fallbackTitle, normalizeTokenUsage, summarizeEvents } from './timeline.js'
 import {
-  parseCredentialText, resolveSettings, saveConfigPatch, rotatePairingKey, updateDeviceName, dataDir,
+  normalizePcName, parseCredentialText, resolveSettings, roleSessionNameFor, saveConfigPatch, rotatePairingKey, updateDeviceName, dataDir,
 } from './credential.js'
 import { baseName, defaultPwaUrl, guessMime, lanAddresses } from './util.js'
 import { makeQrSvg } from './qr.js'
@@ -332,7 +332,7 @@ export class Bridge {
       accessKeyId: e.accessKeyId,
       accessKeySecret: e.accessKeySecret,
       roleArn: e.roleArn,
-      roleSessionName: `dshoss-${e.deviceId}`,
+      roleSessionName: roleSessionNameFor(e, 'dshoss'),
       durationSeconds: runtime.settings.effective.stsDurationSeconds || 3600,
       signal: runtime.abort.signal,
     })
@@ -450,6 +450,7 @@ export class Bridge {
       effective: {
         deviceId: e.deviceId,
         deviceName: e.deviceName,
+        pcName: e.pcName,
         roleArn: e.roleArn,
         bucket: e.bucket,
         region: e.region,
@@ -491,6 +492,11 @@ export class Bridge {
       // One-click Cloud Shell setup: store the pasted JSON in a private file
       // and backfill the wizard fields from it.
       const parsed = parseCredentialText(patch.credentialJson)
+      const rawPcName = parsed.pcName
+      const pcName = normalizePcName(rawPcName)
+      if (rawPcName !== undefined && String(rawPcName).trim() !== '' && !pcName) {
+        throw new Error('PC 名称格式无效（仅支持 1–24 位字母、数字、. _ -，且不能包含 ..）')
+      }
       const dir = dataDir()
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
       const file = path.join(dir, 'credential.json')
@@ -502,6 +508,7 @@ export class Bridge {
         ...(parsed.endpoint ? { endpoint: parsed.endpoint } : {}),
         ...(parsed.region ? { region: parsed.region } : {}),
         ...(parsed.prefix ? { prefix: parsed.prefix } : {}),
+        ...(pcName ? { pcName } : {}),
       }
       const tmp = `${file}.${process.pid}.tmp`
       fs.writeFileSync(tmp, `${JSON.stringify(stored, null, 2)}\n`, { mode: 0o600 })
@@ -513,6 +520,8 @@ export class Bridge {
       if (parsed.endpoint) configPatch.endpoint = parsed.endpoint
       if (parsed.region) configPatch.region = parsed.region
       if (parsed.prefix) configPatch.prefix = parsed.prefix
+      // Clear the previous profile name when importing a legacy credential JSON.
+      configPatch.pcName = pcName
     }
     if ('pwaPort' in patch) {
       const port = Number(patch.pwaPort)
@@ -593,7 +602,7 @@ export class Bridge {
         accessKeyId: e.accessKeyId,
         accessKeySecret: e.accessKeySecret,
         roleArn: e.roleArn,
-        roleSessionName: `dshoss-test-${e.deviceId}`,
+        roleSessionName: roleSessionNameFor(e, 'dshoss-test'),
         durationSeconds: e.stsDurationSeconds || 3600,
       })
       client = new OssClient({

@@ -11,6 +11,7 @@ export const DEFAULT_CONFIG = {
   region: '',
   endpoint: '',
   prefix: 'dsh-oss-mobile',
+  pcName: '',
   pwaPort: 4173,
   pwaUrl: '',
   maxArtifactBytes: 50 * 1024 * 1024,
@@ -109,6 +110,7 @@ export function parseCredentialText(text) {
     result.endpoint = json.endpoint || json.Endpoint
     result.region = json.region || json.Region
     result.prefix = json.prefix || json.Prefix
+    result.pcName = json.pcName || json.PCName
   } else {
     const lines = trimmed.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'))
     const ak = lines.find(line => /^LTAI[A-Za-z0-9]+$/.test(line)) || (lines[0] && looksLikeAccessKey(lines[0]) ? lines[0] : undefined)
@@ -129,6 +131,15 @@ export function parseCredentialText(text) {
   if (!result.accessKeyId) throw new Error('凭据文件中未找到 AccessKeyId')
   if (!result.accessKeySecret) throw new Error('凭据文件中未找到 AccessKeySecret')
   return result
+}
+
+/** Normalize the optional per-computer profile name emitted by the provisioner. */
+export function normalizePcName(value) {
+  if (value === undefined || value === null) return ''
+  const text = String(value).trim().toLowerCase()
+  if (!text) return ''
+  if (!/^[a-z0-9][a-z0-9._-]{0,23}$/.test(text) || text.includes('..')) return ''
+  return text
 }
 
 /**
@@ -178,6 +189,7 @@ export function resolveSettings(defaults, state) {
   const roleArn = config.roleArn || parsed.roleArn || ''
   const bucket = config.bucket || parsed.bucket || ''
   const prefix = String(config.prefix || 'dsh-oss-mobile').replace(/^\/+|\/+$/g, '') || 'dsh-oss-mobile'
+  const pcName = normalizePcName(config.pcName) || normalizePcName(parsed.pcName)
   const rawStsHours = Number(config.stsDurationHours)
   const stsDurationHours = Number.isFinite(rawStsHours)
     ? Math.min(12, Math.max(0.25, rawStsHours))
@@ -198,6 +210,7 @@ export function resolveSettings(defaults, state) {
       endpoint,
       endpointUrl: endpoint,
       prefix,
+      pcName,
       effectivePrefix,
       deviceId,
       deviceName: state?.deviceName || os.hostname(),
@@ -209,6 +222,12 @@ export function resolveSettings(defaults, state) {
       configured: Boolean(parsed.accessKeyId && parsed.accessKeySecret && roleArn && bucket && endpoint),
     },
   }
+}
+
+/** Build an audit-friendly AssumeRole session name (max 64 chars). */
+export function roleSessionNameFor(effective, prefix = 'dshoss') {
+  const pcName = String(effective?.pcName || '').replace(/[^A-Za-z0-9._@-]/g, '-').slice(0, 24)
+  return `${prefix}-${pcName ? `${pcName}-` : ''}${String(effective?.deviceId || '')}`.slice(0, 64)
 }
 
 /** Persist only the wizard fields that differ from defaults. */

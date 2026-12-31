@@ -77,17 +77,17 @@ The phone never talks to the computer directly. It reads encrypted state from OS
 
 ### Provisioner (`scripts/aliyun-oneclick.sh`)
 
-Creates the fixed-name RAM user (`dshossmobile`), role (`dshossrole`), trust policy, user `sts:AssumeRole` policy, role runtime OSS policy, AccessKey, private Bucket and CORS rule. During OSS setup it temporarily attaches `AliyunOSSFullAccess` to the new user, then detaches it before printing credentials. It never removes unrelated assets or policies. The script outputs a JSON credential block that the settings page accepts via **One-click credential JSON**.
+With `--pc-name <name>`, creates a computer-specific RAM user/role/policies/AccessKey (names suffixed with `-<name>`), a user `sts:AssumeRole` policy, a role runtime OSS policy, a private Bucket and CORS rule. The default prefix in this mode is `dsh-oss-mobile/<name>`. Without `--pc-name` it keeps the legacy fixed names (`dshossmobile`, `dshossrole`, `dsh-oss-mobile-assume-role`, `dsh-oss-mobile-role`) for a single shared deployment. Optional `--allowed-ip` adds an `acs:SourceIp` condition to the user's `sts:AssumeRole` policy; the separate console-only permanent-AccessKey network restriction steps are printed after the credentials. During OSS setup it temporarily attaches `AliyunOSSFullAccess` to the new user, then detaches it before printing credentials. It never removes unrelated assets or policies. The script outputs a JSON credential block that the settings page accepts via **One-click credential JSON**; per-PC mode also emits `pcName`.
 
 ## 4. Authorization and pairing
 
 ### RAM/STS topology
 
-1. A RAM user with a long-lived AccessKey exists on the Host.
-2. The user has `sts:AssumeRole` on a role in the same account.
-3. The role trust policy permits that RAM user to assume it.
-4. The role has a scoped OSS policy for the bucket/prefix (List/Get/Put/Delete, object ACL, bucket CORS read).
-5. The Host calls `AssumeRole` with the configured STS duration (setting `stsDurationHours`, default 12h, allowed 0.25–12h, matching Aliyun's 43200s limit). Aliyun caps the actual session at the RAM role's `MaxSessionDuration` (valid 3600–43200s; the provisioning script requests 43200s).
+1. In per-PC mode each computer has its own RAM user with a long-lived AccessKey (legacy mode shares one RAM user and AccessKey across computers).
+2. The user has `sts:AssumeRole` on its own role in the same account (optionally restricted by an `acs:SourceIp` condition when `--allowed-ip` is used).
+3. The role trust policy permits only that RAM user to assume it.
+4. The role has a scoped OSS policy for the bucket/prefix (List/Get/Put/Delete, object ACL, bucket CORS read). In per-PC mode the prefix is normally `dsh-oss-mobile/<pc-name>`, so object read/write/delete permissions are scoped to that computer's prefix; bucket-level ListObjects/GetBucketCors permission remains shared.
+5. The Host calls `AssumeRole` with the configured STS duration (setting `stsDurationHours`, default 12h, allowed 0.25–12h, matching Aliyun's 43200s limit) and a `RoleSessionName` that includes the optional `pcName` profile plus the device ID. Aliyun caps the actual session at the RAM role's `MaxSessionDuration` (valid 3600–43200s; the provisioning script requests 43200s).
 6. The bootstrap object is encrypted with the pairing key and uploaded with object ACL `public-read`; the bucket itself stays private.
 
 The Host refreshes STS when remaining validity is under 15 minutes and rewrites `bootstrap.json` immediately after refresh. The configured duration is a request; actual expiry is read back from the STS response, so a role cap shorter than the configured value is honored automatically. The Android app refreshes its cached STS when remaining validity is under 2 minutes or an OSS request returns 403.
@@ -104,9 +104,11 @@ The script intentionally exposes only low-risk parameters:
 
 - region (default `cn-shanghai`);
 - bucket (optional; empty auto-generates `dsh-oss-<random>`);
-- prefix (default `dsh-oss-mobile`);
+- prefix (default `dsh-oss-mobile`, or `dsh-oss-mobile/<pc-name>` in per-PC mode);
 - CORS origins (default `*`);
-- advanced RAM user/role names.
+- PC profile name (`--pc-name <name>`, optional; enables per-PC RAM user/role/policies/AccessKey and per-PC default prefix);
+- optional `--allowed-ip <ip/cidr>` restriction on `sts:AssumeRole` (also prints the RAM-console AccessKey network restriction steps);
+- advanced RAM user/role base names (suffixed with `-<pc-name>` in per-PC mode).
 
 No admin AK is needed in Cloud Shell. `--new-access-key` is required if the RAM user already has an AccessKey.
 
@@ -188,6 +190,7 @@ All object payloads use AES-256-GCM. AAD binds the object to its logical identit
 - Tool arguments, tool result contents and raw reasoning text are not uploaded. Process cards may carry tool names, failure codes and user-facing failure reasons; approval history carries the user-facing tool name and reason. These are user-facing diagnostics, not raw tool result payloads.
 - Only `bootstrap.json` is public-read; its contents are ciphertext. An attacker with the ciphertext but no pairing key cannot recover STS credentials.
 - STS limits credential lifetime; the role/permission is scoped to the bucket/prefix. The generated setup script uses a temporary `AliyunOSSFullAccess` attachment only during provisioning and detaches it.
+- Per-PC provisioning isolates RAM users, roles, policies, AccessKeys and prefixes so one stolen AccessKey can be revoked independently; legacy mode shares one AccessKey. The Host records `pcName` and includes it in the AssumeRole session name for ActionTrail correlation.
 - The Android app's HTML artifact preview is sandboxed without `allow-same-origin`, preventing artifact scripts from reading app storage/pairing keys. It can still run its own scripts and network requests.
 - Credential JSON is stored in a mode-0600 file under `$DSH_HOME/dsh-oss-mobile`; the pairing key/state is also mode 0600.
 - Pairing keys are shared by all phones for a device; there is no per-phone revocation list. Rotating the key invalidates all existing phones.
