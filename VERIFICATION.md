@@ -67,7 +67,7 @@ This is a sanitized technical verification summary. It intentionally omits local
 
 6. **Plugin index**:
    - `market/index.json` is validated with DSH's `@deepseek-ai/dsh-plugin-market-index` parser and install-target API; the icon is an inline SVG data URL and the version source is a pinned Git commit;
-   - the Git install spec derived from the index was installed with pnpm 12.23 in a clean temporary project, yielding `dsh-oss-mobile` 0.2.1 with the packaged detail docs and Chinese README;
+   - the Git install spec derived from the index was installed with pnpm 12.23 in a clean temporary project, yielding `dsh-oss-mobile` 0.2.2 with the packaged detail docs and Chinese README;
    - the index URL is served from GitHub raw over HTTPS with HTTP 200; adding the index in a DSH Discover tab and installing through that UI is left as a manual user step and has not been exercised end-to-end in this verification.
 
 ## Not verified / limitations

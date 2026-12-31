@@ -67,7 +67,7 @@
 
 6. **插件索引**：
    - `market/index.json` 已使用 DSH 的 `@deepseek-ai/dsh-plugin-market-index` 解析器和安装目标 API 验证；图标为内联 SVG data URL，版本来源为固定提交的 Git；
-   - 从索引推导出的 Git 安装 spec 已使用 pnpm 12.23 在干净的临时项目中安装成功，得到包含详情文档和中文 README 的 `dsh-oss-mobile` 0.2.1；
+   - 从索引推导出的 Git 安装 spec 已使用 pnpm 12.23 在干净的临时项目中安装成功，得到包含详情文档和中文 README 的 `dsh-oss-mobile` 0.2.2；
    - 索引 URL 通过 HTTPS 从 GitHub raw 提供并返回 HTTP 200；在 DSH「发现」标签页中添加该索引源并经由 UI 安装属于用户手动步骤，本次验证未端到端执行。
 
 ## 未验证 / 限制
