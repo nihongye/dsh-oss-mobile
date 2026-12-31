@@ -89,6 +89,8 @@ The one-click provisioner (`scripts/aliyun-oneclick.sh`) supports:
 - **Per-PC mode (`--pc-name <name>`)**: creates a distinct RAM user, role, AssumeRole policy, OSS role policy and AccessKey, named with a `-<name>` suffix, and defaults the OSS prefix to `dsh-oss-mobile/<name>`. The JSON includes `pcName` and the per-PC `prefix`.
 - **Legacy mode (no `--pc-name`)**: fixed shared names (`dshossmobile`, `dshossrole`, `dsh-oss-mobile-assume-role`, `dsh-oss-mobile-role`) and default prefix `dsh-oss-mobile`. This mode shares one AccessKey across computers and is intended only for a single deployment.
 
+Re-running the provisioner skips existing RAM users, roles, policies and attachments by default; `--update-existing` updates an existing role and policy. If the user already has an AccessKey, the script does not issue another one implicitly; it skips credential/Bucket setup and exits successfully, requiring an explicit `--new-access-key` or deletion of an old key for fresh credentials. This avoids silently accumulating unused keys and keeps repeated runs safe.
+
 The role policy grants object read/write/delete/ACL operations under `<bucket>/<prefix>/*`, plus bucket-level `oss:ListObjects` and `oss:GetBucketCors`. Object operations are therefore scoped to the per-PC prefix in per-PC mode; bucket-level list/CORS-read permission remains shared. The script's per-PC AccessKey is separate and can be revoked independently.
 
 The Host only uses the AccessKey to call `sts:AssumeRole`; the AccessKey is not sent to the phone. STS credentials are written, encrypted with the pairing key, into the public-read bootstrap object and are used by the phone for OSS object access.

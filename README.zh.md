@@ -44,7 +44,7 @@ https://raw.githubusercontent.com/nihongye/dsh-oss-mobile/main/market/index.json
    bash /tmp/aliyun-oneclick.sh --pc-name my-laptop
    ```
 
-   **每台电脑使用不同的 `--pc-name` 各运行一次脚本**。按电脑模式会创建带名称后缀的独立 RAM 用户、角色、策略和 AccessKey，并默认使用前缀 `dsh-oss-mobile/<pc-name>`。按回车接受其余默认值（地域 `cn-shanghai`、自动生成 Bucket、按电脑的前缀、CORS 来源 `*`），或传入 `--region cn-shanghai --bucket my-bucket --yes` 等参数。不传 `--pc-name` 时，脚本保留旧的共享名称（`dshossmobile`/`dshossrole`/`dsh-oss-mobile-*`），只适合单一共享部署。可选的 `--allowed-ip <ip/cidr>` 会限制该配置的 `sts:AssumeRole` 来源地址，并打印仅在 RAM 控制台完成的 AccessKey 网络访问限制步骤；请使用电脑稳定的公网出口 IP/CIDR，更换网络可能导致 AssumeRole 被拒绝，需要更新策略。脚本只创建/更新自己的 RAM 用户/角色/策略、私有 Bucket 和 CORS，并输出一次 JSON 凭据块。
+   **每台电脑使用不同的 `--pc-name` 运行一次脚本**。按电脑模式会创建带名称后缀的独立 RAM 用户、角色、策略和 AccessKey，并默认使用前缀 `dsh-oss-mobile/<pc-name>`。按回车接受其余默认值（地域 `cn-shanghai`、自动生成 Bucket、按电脑的前缀、CORS 来源 `*`），或传入 `--region cn-shanghai --bucket my-bucket --yes` 等参数。不传 `--pc-name` 时，脚本保留旧的共享名称（`dshossmobile`/`dshossrole`/`dsh-oss-mobile-*`），只适合单一共享部署。可选的 `--allowed-ip <ip/cidr>` 会限制该配置的 `sts:AssumeRole` 来源地址，并打印仅在 RAM 控制台完成的 AccessKey 网络访问限制步骤；请使用电脑稳定的公网出口 IP/CIDR，更换网络可能导致 AssumeRole 被拒绝，需要更新策略。重复执行是幂等的：已有的 RAM 用户、角色、策略和策略绑定默认跳过，只有传 `--update-existing` 才更新现有角色/策略。如果 RAM 用户已有 AccessKey，脚本会跳过 AccessKey 创建和 Bucket/CORS 设置并正常退出；可以复用之前保存的 JSON，或者传 `--new-access-key`（或删除旧 Key）来生成新凭据。脚本只创建/更新自己的 RAM 用户/角色/策略、私有 Bucket 和 CORS，并输出一次 JSON 凭据块。
 3. 复制该 JSON 并妥善保密——其中包含 `AccessKeySecret`。
 
 ### 2. 安装 DSH 组合包并导入凭据

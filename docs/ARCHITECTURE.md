@@ -77,7 +77,7 @@ The phone never talks to the computer directly. It reads encrypted state from OS
 
 ### Provisioner (`scripts/aliyun-oneclick.sh`)
 
-With `--pc-name <name>`, creates a computer-specific RAM user/role/policies/AccessKey (names suffixed with `-<name>`), a user `sts:AssumeRole` policy, a role runtime OSS policy, a private Bucket and CORS rule. The default prefix in this mode is `dsh-oss-mobile/<name>`. Without `--pc-name` it keeps the legacy fixed names (`dshossmobile`, `dshossrole`, `dsh-oss-mobile-assume-role`, `dsh-oss-mobile-role`) for a single shared deployment. Optional `--allowed-ip` adds an `acs:SourceIp` condition to the user's `sts:AssumeRole` policy; the separate console-only permanent-AccessKey network restriction steps are printed after the credentials. During OSS setup it temporarily attaches `AliyunOSSFullAccess` to the new user, then detaches it before printing credentials. It never removes unrelated assets or policies. The script outputs a JSON credential block that the settings page accepts via **One-click credential JSON**; per-PC mode also emits `pcName`.
+With `--pc-name <name>`, creates a computer-specific RAM user/role/policies/AccessKey (names suffixed with `-<name>`), a user `sts:AssumeRole` policy, a role runtime OSS policy, a private Bucket and CORS rule. The default prefix in this mode is `dsh-oss-mobile/<name>`. Without `--pc-name` it keeps the legacy fixed names (`dshossmobile`, `dshossrole`, `dsh-oss-mobile-assume-role`, `dsh-oss-mobile-role`) for a single shared deployment. Optional `--allowed-ip` adds an `acs:SourceIp` condition to the user's `sts:AssumeRole` policy; the separate console-only permanent-AccessKey network restriction steps are printed after the credentials. On re-run, existing RAM users, roles, policies and attachments are skipped unchanged by default; `--update-existing` updates an existing role's trust/MaxSessionDuration and policy versions. If the RAM user already has an AccessKey and `--new-access-key` is not given, the script skips AccessKey creation and Bucket/CORS setup and exits successfully so a repeated run is idempotent (delete an old key or pass `--new-access-key` to issue a fresh credential). During OSS setup it temporarily attaches `AliyunOSSFullAccess` to the user, then detaches it before printing credentials; pip and OSS setup have bounded timeouts and the temporary permission is attached only after the `oss2` helper is ready. It never removes unrelated assets or policies. The script outputs a JSON credential block that the settings page accepts via **One-click credential JSON**; per-PC mode also emits `pcName`.
 
 ## 4. Authorization and pairing
 
@@ -107,6 +107,7 @@ The script intentionally exposes only low-risk parameters:
 - prefix (default `dsh-oss-mobile`, or `dsh-oss-mobile/<pc-name>` in per-PC mode);
 - CORS origins (default `*`);
 - PC profile name (`--pc-name <name>`, optional; enables per-PC RAM user/role/policies/AccessKey and per-PC default prefix);
+- optional `--update-existing` to update an existing role trust/MaxSessionDuration and policy versions (default: skip existing user/role/policies and attachments);
 - optional `--allowed-ip <ip/cidr>` restriction on `sts:AssumeRole` (also prints the RAM-console AccessKey network restriction steps);
 - advanced RAM user/role base names (suffixed with `-<pc-name>` in per-PC mode).
 

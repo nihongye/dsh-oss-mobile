@@ -77,7 +77,7 @@
 
 ### 一键开通脚本（`scripts/aliyun-oneclick.sh`）
 
-带 `--pc-name <名称>` 时，创建该电脑专用的 RAM 用户/角色/策略/AccessKey（名称追加 `-<名称>` 后缀）、用户的 `sts:AssumeRole` 策略、角色的运行时 OSS 策略、私有 Bucket 和 CORS 规则；该模式默认前缀为 `dsh-oss-mobile/<名称>`。不带 `--pc-name` 时保留旧的固定名称（`dshossmobile`、`dshossrole`、`dsh-oss-mobile-assume-role`、`dsh-oss-mobile-role`），用于单一共享部署。可选的 `--allowed-ip` 会给用户的 `sts:AssumeRole` 策略添加 `acs:SourceIp` 条件；永久 AccessKey 的网络访问限制仅在 RAM 控制台配置，脚本会在输出凭据后打印相应步骤。配置 OSS 期间会临时给新用户附加 `AliyunOSSFullAccess`，并在输出凭据前分离。脚本不会删除无关的资产或策略。脚本输出的 JSON 凭据块可由设置页的**一键凭证 JSON**直接接收；按电脑模式还会输出 `pcName`。
+带 `--pc-name <名称>` 时，创建该电脑专用的 RAM 用户/角色/策略/AccessKey（名称追加 `-<名称>` 后缀）、用户的 `sts:AssumeRole` 策略、角色的运行时 OSS 策略、私有 Bucket 和 CORS 规则；该模式默认前缀为 `dsh-oss-mobile/<名称>`。不带 `--pc-name` 时保留旧的固定名称（`dshossmobile`、`dshossrole`、`dsh-oss-mobile-assume-role`、`dsh-oss-mobile-role`），用于单一共享部署。可选的 `--allowed-ip` 会给用户的 `sts:AssumeRole` 策略添加 `acs:SourceIp` 条件；永久 AccessKey 的网络访问限制仅在 RAM 控制台配置，脚本会在输出凭据后打印相应步骤。重复执行时，已有的 RAM 用户、角色、策略和策略绑定默认保持不变并跳过；`--update-existing` 会更新现有角色的信任策略/MaxSessionDuration 和策略版本。如果 RAM 用户已有 AccessKey 且没有传 `--new-access-key`，脚本会跳过 AccessKey 创建和 Bucket/CORS 设置并正常退出，从而保证重复执行幂等（要生成新凭据需删除旧 Key 或传 `--new-access-key`）。配置 OSS 期间会临时给用户附加 `AliyunOSSFullAccess`，并在输出凭据前分离；pip 和 OSS 设置都有超时，且临时权限只在 `oss2` 准备好后才附加。脚本不会删除无关的资产或策略。脚本输出的 JSON 凭据块可由设置页的**一键凭证 JSON**直接接收；按电脑模式还会输出 `pcName`。
 
 ## 4. 授权与配对
 
@@ -107,6 +107,7 @@ Host 在剩余有效期不足 15 分钟时刷新 STS，并在刷新后立即重�
 - prefix（默认 `dsh-oss-mobile`；按电脑模式为 `dsh-oss-mobile/<电脑名>`）；
 - CORS 来源（默认 `*`）；
 - 电脑配置名称（`--pc-name <名称>`，可选；启用独立的 RAM 用户/角色/策略/AccessKey 和按电脑默认前缀）；
+- 可选的 `--update-existing`，更新现有角色的信任策略/MaxSessionDuration 和策略版本（默认跳过已有的用户/角色/策略及其绑定）；
 - 可选的 `--allowed-ip <ip/cidr>`，限制 `sts:AssumeRole` 来源地址（同时打印 RAM 控制台的 AccessKey 网络访问限制步骤）；
 - 高级 RAM 用户/角色基础名称（按电脑模式下追加 `-<名称>` 后缀）。
 

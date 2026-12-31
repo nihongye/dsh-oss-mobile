@@ -24,7 +24,7 @@ https://raw.githubusercontent.com/nihongye/dsh-oss-mobile/main/market/index.json
 
 ## 使用方式
 
-1. 开通阿里云。最简单的方式是在阿里云 Cloud Shell 中为每台电脑使用不同名称运行仓库的 `scripts/aliyun-oneclick.sh --pc-name <电脑名>`；它会为该电脑创建独立的 RAM 用户/角色/策略和 AccessKey，默认使用前缀 `dsh-oss-mobile/<电脑名>`，并输出 JSON 凭据块。不传 `--pc-name` 时保留旧的共享名称，仅适合单一部署。可选的 `--allowed-ip <ip/cidr>` 会限制该配置的 `sts:AssumeRole` 来源地址，并打印仅在 RAM 控制台完成的 AccessKey 网络访问限制步骤；请使用电脑稳定的公网出口 IP/CIDR，更换网络可能导致 AssumeRole 被拒绝。
+1. 开通阿里云。最简单的方式是在阿里云 Cloud Shell 中为每台电脑使用不同名称运行仓库的 `scripts/aliyun-oneclick.sh --pc-name <电脑名>`；它会为该电脑创建独立的 RAM 用户/角色/策略和 AccessKey，默认使用前缀 `dsh-oss-mobile/<电脑名>`，并输出 JSON 凭据块。不传 `--pc-name` 时保留旧的共享名称，仅适合单一部署。可选的 `--allowed-ip <ip/cidr>` 会限制该配置的 `sts:AssumeRole` 来源地址，并打印仅在 RAM 控制台完成的 AccessKey 网络访问限制步骤；请使用电脑稳定的公网出口 IP/CIDR，更换网络可能导致 AssumeRole 被拒绝。重复执行会跳过已有的 RAM 用户、角色、策略和策略绑定，除非传入 `--update-existing`；如果用户已有 AccessKey，则跳过 AccessKey/Bucket 设置并正常退出，除非传入 `--new-access-key` 或先删除旧 Key。
 2. 将该目录作为 DSH 组合包安装（插件 → 添加插件，或使用 `plugin_manager` 的 `install_bundle` 指定包目录）。
 3. 打开 **设置 → OSS 手机桥**，将该电脑自己的 Cloud Shell JSON 粘贴到 **一键凭证 JSON**，点击 **保存并生效**。每台电脑必须使用自己的 JSON。插件将其写入 `$DSH_HOME/dsh-oss-mobile/credential.json`（权限 `0600`），填入 RoleArn/Bucket/Region/Endpoint/Prefix，并记录 `pcName`。仍可手动填写：凭据文件路径（文本或 JSON）、RoleArn、Bucket、Region 和 Prefix；Endpoint 留空时推导为 `oss-<region>.aliyuncs.com`。
 4. 点击 **测试连接**。CORS 步骤接受允许 `*` 或 Android App 虚拟来源 `https://appassets.local` 的规则（一键脚本配置 `*`）。

@@ -28,6 +28,7 @@ ROLE_POLICY_NAME="dsh-oss-mobile-role"
 YES=0
 DRY_RUN=0
 NEW_ACCESS_KEY=0
+UPDATE_EXISTING=0
 ADDED_OSS_FULL=0
 TMP_PY=""
 OSS_OK=0
@@ -60,6 +61,9 @@ Options:
                             the RAM user's AssumeRole policy and prints the
                             console-only AccessKey network restriction step.
   --new-access-key          Create another AccessKey when the RAM user already has one
+  --update-existing         Update an existing role trust/MaxSessionDuration and
+                            existing policy versions. Without this, existing
+                            RAM users, roles and policies are skipped unchanged.
   --yes, -y                 Non-interactive; accept the defaults/options above
   --dry-run                 Validate and print the plan without calling Aliyun
   --help, -h                Show this help
@@ -71,6 +75,11 @@ Notes:
     two computers.
   * Without --pc-name the script keeps the legacy shared names
     (dshossmobile/dshossrole/dsh-oss-mobile-*) and should be provisioned once.
+  * Re-running is idempotent for existing RAM users, roles and policies: they
+    are skipped unless --update-existing is given. If the RAM user already has
+    an AccessKey, the script skips AccessKey creation and Bucket/CORS setup and
+    exits successfully; reuse the saved credential JSON, or pass
+    --new-access-key (or delete an old key) to issue a fresh credential.
   * The script updates its own role/trust/policy objects and configures CORS,
     but never removes unrelated RAM policies/users or other OSS objects.
   * --allowed-ip restricts sts:AssumeRole for this profile. Alibaba Cloud's
@@ -130,6 +139,7 @@ while [ $# -gt 0 ]; do
     --ram-user) RAM_USER_BASE="${2:?--ram-user needs a value}"; shift 2 ;;
     --role-name) ROLE_NAME_BASE="${2:?--role-name needs a value}"; shift 2 ;;
     --new-access-key) NEW_ACCESS_KEY=1; shift ;;
+    --update-existing) UPDATE_EXISTING=1; shift ;;
     --yes|-y) YES=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --help|-h) usage; exit 0 ;;
@@ -281,9 +291,6 @@ if [ "$USER_EXISTS" -eq 1 ]; then
   KEYS_JSON="$(aliyun ram ListAccessKeys --UserName "$RAM_USER")" || die "could not list AccessKeys for $RAM_USER"
   KEY_COUNT="$(printf '%s' "$KEYS_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); k=(d.get("AccessKeys") or {}).get("AccessKey") or []; print(len(k))')"
 fi
-if [ "$USER_EXISTS" -eq 1 ] && [ "$KEY_COUNT" -gt 0 ] && [ "$NEW_ACCESS_KEY" -eq 0 ]; then
-  die "RAM user $RAM_USER already has AccessKey(s). Delete the old key in RAM console, or re-run with --new-access-key to create another (max 2 per user)."
-fi
 if [ "$NEW_ACCESS_KEY" -eq 1 ] && [ "$KEY_COUNT" -ge 2 ]; then
   die "RAM user $RAM_USER already has the maximum of 2 AccessKeys; delete one in RAM console first."
 fi
@@ -340,33 +347,83 @@ print(json.dumps({
 PY
 )"
 
-say "creating/updating RAM user, role and policies..."
+say "ensuring RAM user, role and policies..."
 if [ "$USER_EXISTS" -eq 0 ]; then
   aliyun ram CreateUser --UserName "$RAM_USER" --DisplayName "DSH OSS Mobile" >/dev/null
 else
-  say "RAM user $RAM_USER already exists; reusing it"
+  say "RAM user $RAM_USER already exists; skipping user creation"
 fi
 if [ "$ROLE_EXISTS" -eq 0 ]; then
   aliyun ram CreateRole --RoleName "$ROLE_NAME" --AssumeRolePolicyDocument "$TRUST_DOC" --MaxSessionDuration 43200 --Description "DSH OSS Mobile bridge role" >/dev/null
-else
-  say "RAM role $ROLE_NAME already exists; updating its trust policy"
+elif [ "$UPDATE_EXISTING" -eq 1 ]; then
+  say "RAM role $ROLE_NAME already exists; updating trust policy and max session duration"
   aliyun ram UpdateRole --RoleName "$ROLE_NAME" --NewAssumeRolePolicyDocument "$TRUST_DOC" --NewMaxSessionDuration 43200 >/dev/null
+else
+  say "RAM role $ROLE_NAME already exists; skipping role update (use --update-existing to update it)"
 fi
 
 upsert_policy() {
   local name="$1" doc="$2"
   if aliyun ram GetPolicy --PolicyName "$name" --PolicyType Custom >/dev/null 2>&1; then
-    aliyun ram CreatePolicyVersion --PolicyName "$name" --PolicyDocument "$doc" --SetAsDefault true >/dev/null
+    if [ "$UPDATE_EXISTING" -eq 1 ]; then
+      say "policy $name already exists; updating its default version"
+      aliyun ram CreatePolicyVersion --PolicyName "$name" --PolicyDocument "$doc" --SetAsDefault true >/dev/null
+    else
+      say "policy $name already exists; skipping policy update (use --update-existing to update it)"
+    fi
   else
     aliyun ram CreatePolicy --PolicyName "$name" --PolicyDocument "$doc" --Description "DSH OSS Mobile" >/dev/null
   fi
 }
 upsert_policy "$ASSUME_POLICY_NAME" "$ASSUME_DOC"
 upsert_policy "$ROLE_POLICY_NAME" "$ROLE_DOC"
-aliyun ram DetachPolicyFromUser --PolicyName "$ASSUME_POLICY_NAME" --PolicyType Custom --UserName "$RAM_USER" >/dev/null 2>&1 || true
-aliyun ram AttachPolicyToUser --PolicyName "$ASSUME_POLICY_NAME" --PolicyType Custom --UserName "$RAM_USER" >/dev/null
-aliyun ram DetachPolicyFromRole --PolicyName "$ROLE_POLICY_NAME" --PolicyType Custom --RoleName "$ROLE_NAME" >/dev/null 2>&1 || true
-aliyun ram AttachPolicyToRole --PolicyName "$ROLE_POLICY_NAME" --PolicyType Custom --RoleName "$ROLE_NAME" >/dev/null
+
+policy_attached_to_user() {
+  local name="$1"
+  aliyun ram ListPoliciesForUser --UserName "$RAM_USER" 2>/dev/null | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+    policies = (data.get("Policies") or {}).get("Policy") or []
+    raise SystemExit(0 if any(p.get("PolicyName") == sys.argv[1] for p in policies) else 1)
+except SystemExit:
+    raise
+except Exception:
+    raise SystemExit(1)
+' "$name"
+}
+
+policy_attached_to_role() {
+  local name="$1"
+  aliyun ram ListPoliciesForRole --RoleName "$ROLE_NAME" 2>/dev/null | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+    policies = (data.get("Policies") or {}).get("Policy") or []
+    raise SystemExit(0 if any(p.get("PolicyName") == sys.argv[1] for p in policies) else 1)
+except SystemExit:
+    raise
+except Exception:
+    raise SystemExit(1)
+' "$name"
+}
+
+if policy_attached_to_user "$ASSUME_POLICY_NAME"; then
+  say "policy $ASSUME_POLICY_NAME is already attached to RAM user; skipping attachment"
+else
+  aliyun ram AttachPolicyToUser --PolicyName "$ASSUME_POLICY_NAME" --PolicyType Custom --UserName "$RAM_USER" >/dev/null
+fi
+if policy_attached_to_role "$ROLE_POLICY_NAME"; then
+  say "policy $ROLE_POLICY_NAME is already attached to RAM role; skipping attachment"
+else
+  aliyun ram AttachPolicyToRole --PolicyName "$ROLE_POLICY_NAME" --PolicyType Custom --RoleName "$ROLE_NAME" >/dev/null
+fi
+
+if [ "$USER_EXISTS" -eq 1 ] && [ "$KEY_COUNT" -gt 0 ] && [ "$NEW_ACCESS_KEY" -eq 0 ]; then
+  say "RAM user $RAM_USER already has $KEY_COUNT AccessKey(s); skipping AccessKey creation and Bucket/CORS setup"
+  say "Existing RAM resources were left unchanged. Reuse the saved credential JSON, or re-run with --new-access-key (max 2) or delete an old AccessKey to issue a fresh credential."
+  exit 0
+fi
 
 say "creating AccessKey..."
 KEY_JSON="$(aliyun ram CreateAccessKey --UserName "$RAM_USER")" || die "CreateAccessKey failed"

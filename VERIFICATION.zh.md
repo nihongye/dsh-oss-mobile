@@ -29,7 +29,7 @@
    - STS 有效期默认 12 小时，并限制在阿里云允许的 0.25–12 小时范围内；
    - 配对链接指向 Android App 的来源，并携带加密 OSS bootstrap 负载。
 
-   Cloud Shell 开通脚本 `scripts/aliyun-oneclick.sh` 已通过语法检查，并在旧模式和按电脑模式下通过 `--dry-run` 测试（包括自定义前缀/基础名称以及无效 PC 名称/IP 的拒绝）。使用模拟 `aliyun` CLI 验证了按电脑模式的完整流程（RAM 用户/角色/策略/角色密钥创建、`MaxSessionDuration=43200`、临时附加/分离 OSS 策略、包含 `pcName` 和按电脑前缀的 JSON 输出）；生成的 `sts:AssumeRole` 策略包含 `IpAddress`/`acs:SourceIp` 条件。由于模拟环境没有 `oss2`，OSS 设置步骤被跳过。未对测试账号执行真实 RAM 开通，因为现有运行时 RAM 用户刻意不具备 RAM 管理员权限。当前阿里云文档中永久 AccessKey 的网络访问限制仅在控制台提供，因此脚本只校验并打印该步骤，不调用 API。
+   Cloud Shell 开通脚本 `scripts/aliyun-oneclick.sh` 已通过语法检查，并在旧模式和按电脑模式下通过 `--dry-run` 测试（包括自定义前缀/基础名称以及无效 PC 名称/IP 的拒绝）。使用模拟 `aliyun` CLI 验证了按电脑模式的完整流程（RAM 用户/角色/策略/角色密钥创建、`MaxSessionDuration=43200`、临时附加/分离 OSS 策略、包含 `pcName` 和按电脑前缀的 JSON 输出）；生成的 `sts:AssumeRole` 策略包含 `IpAddress`/`acs:SourceIp` 条件。使用模拟环境验证了已有用户/角色/策略/绑定和 AccessKey 时重复执行不会进行任何 RAM 写操作，并以 0 退出。pip 安装带有有限重试和阿里云 PyPI 镜像回退，临时 `AliyunOSSFullAccess` 权限只在 `oss2` 可用后附加。由于模拟环境没有 `oss2`，OSS 设置步骤被跳过。未对测试账号执行真实 RAM 开通，因为现有运行时 RAM 用户刻意不具备 RAM 管理员权限。当前阿里云文档中永久 AccessKey 的网络访问限制仅在控制台提供，因此脚本只校验并打印该步骤，不调用 API。
 
 2. **阿里云 STS + OSS 协议**：
    - STS `AssumeRole` 配合私有 Bucket；仅 bootstrap 对象 public-read，其余对象均为私有；

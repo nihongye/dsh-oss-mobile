@@ -89,6 +89,8 @@ AAD 可以防止跨对象替换（例如把 session 密文移到 `index`），�
 - **按电脑模式（`--pc-name <名称>`）**：创建独立的 RAM 用户、角色、AssumeRole 策略、OSS 角色策略和 AccessKey，名称追加 `-<名称>` 后缀，并默认使用 OSS 前缀 `dsh-oss-mobile/<名称>`。JSON 包含 `pcName` 和该电脑的 `prefix`。
 - **旧模式（不带 `--pc-name`）**：固定共享名称（`dshossmobile`、`dshossrole`、`dsh-oss-mobile-assume-role`、`dsh-oss-mobile-role`）和默认前缀 `dsh-oss-mobile`。该模式在多台电脑间共享一个 AccessKey，仅适合单一部署。
 
+重复执行开通脚本时，默认跳过已有的 RAM 用户、角色、策略和策略绑定；`--update-existing` 会更新现有角色和策略。如果用户已有 AccessKey，脚本不会隐式创建另一个；它会跳过凭据/Bucket 设置并正常退出，只有显式传 `--new-access-key` 或删除旧 Key 才生成新凭据。这样可以避免静默堆积无用 Key，并让重复执行更安全。
+
 角色策略授予 `<bucket>/<prefix>/*` 下的对象读取/写入/删除/ACL 操作，以及 Bucket 级的 `oss:ListObjects` 和 `oss:GetBucketCors`。因此按电脑模式下对象操作限定在该电脑前缀内；Bucket 级列举/CORS 读取权限仍是共享的。按电脑的 AccessKey 独立，可以单独吊销。
 
 Host 只使用 AccessKey 调用 `sts:AssumeRole`；AccessKey 不会发送给手机。STS 凭据用配对密钥加密后写入 public-read 的 bootstrap 对象，手机再用它访问 OSS 对象。
