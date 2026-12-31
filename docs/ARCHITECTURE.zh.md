@@ -2,7 +2,7 @@
 
 [English](ARCHITECTURE.md) | 中文
 
-本文说明 DSH Host 插件、阿里云 OSS 传输和 Android App 如何协同工作。文档已经过脱敏处理：不包含账号 ID、Bucket 名称、设备 ID、配对密钥或本机路径。
+本文说明 DSH Host 插件、阿里云 OSS 传输和 Android App 如何协同工作。文档已经过脱敏处理：不包含账号 ID、Bucket 名称、设备 ID、配对密钥或本机路径。独立的威胁模型、密码学设计、凭证生命周期和部署检查清单见 [SECURITY.zh.md](SECURITY.zh.md)。
 
 ## 1. 目标与非目标
 

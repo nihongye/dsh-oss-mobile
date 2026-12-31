@@ -2,7 +2,7 @@
 
 English | [中文](ARCHITECTURE.zh.md)
 
-This document describes how the DSH Host plugin, Aliyun OSS transport and Android app fit together. It is intentionally sanitized: no account IDs, bucket names, device IDs, pairing keys or host paths are included.
+This document describes how the DSH Host plugin, Aliyun OSS transport and Android app fit together. It is intentionally sanitized: no account IDs, bucket names, device IDs, pairing keys or host paths are included. The dedicated threat model, cryptographic design, credential lifecycle and deployment checklist are in [SECURITY.md](SECURITY.md).
 
 ## 1. Goals and non-goals
 

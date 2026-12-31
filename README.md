@@ -11,13 +11,14 @@ A DSH Web Host bundle and an Android app that bridge a computer running [DeepSee
 - [`scripts/aliyun-oneclick.sh`](scripts/aliyun-oneclick.sh) — one-command Aliyun Cloud Shell provisioner for the RAM role, AccessKey, bucket and CORS.
 - [`dist/DSH-Mobile.apk`](dist/DSH-Mobile.apk) — latest built APK (also attached to GitHub Releases).
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — architecture and implementation details.
+- [`docs/SECURITY.md`](docs/SECURITY.md) — security design, threat model and deployment checklist.
 - [`docs/COST.md`](docs/COST.md) — storage, request and traffic cost estimates.
 - [`docs/MARKET.md`](docs/MARKET.md) — DSH plugin index publishing and install instructions.
 - [`market/index.json`](market/index.json) — ready-to-add custom plugin index for DSH's experimental Discover tab.
 - [`VERIFICATION.md`](VERIFICATION.md) — verification summary.
 - [`LICENSE`](LICENSE) — MIT.
 
-Chinese versions: [`README.zh.md`](README.zh.md), [`dsh-oss-mobile/README.zh.md`](dsh-oss-mobile/README.zh.md), [`docs/ARCHITECTURE.zh.md`](docs/ARCHITECTURE.zh.md), [`docs/COST.zh.md`](docs/COST.zh.md), [`docs/MARKET.zh.md`](docs/MARKET.zh.md), [`VERIFICATION.zh.md`](VERIFICATION.zh.md).
+Chinese versions: [`README.zh.md`](README.zh.md), [`dsh-oss-mobile/README.zh.md`](dsh-oss-mobile/README.zh.md), [`docs/ARCHITECTURE.zh.md`](docs/ARCHITECTURE.zh.md), [`docs/SECURITY.zh.md`](docs/SECURITY.zh.md), [`docs/COST.zh.md`](docs/COST.zh.md), [`docs/MARKET.zh.md`](docs/MARKET.zh.md), [`VERIFICATION.zh.md`](VERIFICATION.zh.md).
 
 ## Plugin index (Discover)
 
@@ -81,6 +82,8 @@ chmod +x build.sh
 The script refreshes `assets/www/` from `../dsh-oss-mobile/pwa/public/` (excluding any downloadable APK), compiles the WebView activity with `aapt2`, `javac`, `d8` and `zipalign`, creates a local debug keystore on first run, and writes `DSH-Mobile.apk`. The Android app loads bundled assets over a virtual `https://appassets.local` origin with no network cache, so updating the APK replaces the UI immediately.
 
 ## Security and repository hygiene
+
+The full threat model, cryptographic design, credential lifecycle, residual risks and deployment checklist are in [`docs/SECURITY.md`](docs/SECURITY.md).
 
 - No credentials, pairing keys, device IDs, signing keys, screenshots or personal host data are committed.
 - The built APK in `dist/` and GitHub Releases contains only the app code/assets and is signed with a local debug key; the signing key itself is not committed.

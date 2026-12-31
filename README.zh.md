@@ -11,13 +11,14 @@
 - [`scripts/aliyun-oneclick.sh`](scripts/aliyun-oneclick.sh) — 在阿里云 Cloud Shell 一键开通 RAM 角色、AccessKey、Bucket 和 CORS 的脚本。
 - [`dist/DSH-Mobile.apk`](dist/DSH-Mobile.apk) — 最新构建的 APK（也作为 GitHub Release 附件）。
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — 架构与实现说明。
+- [`docs/SECURITY.md`](docs/SECURITY.md) — 安全设计、威胁模型与部署检查清单。
 - [`docs/COST.md`](docs/COST.md) — 存储、请求与流量成本估算。
 - [`docs/MARKET.md`](docs/MARKET.md) — DSH 插件索引发布与安装说明。
 - [`market/index.json`](market/index.json) — 可直接添加到 DSH 实验性「发现」标签页的自定义插件索引。
 - [`VERIFICATION.md`](VERIFICATION.md) — 验证摘要。
 - [`LICENSE`](LICENSE) — MIT。
 
-中文版文档：[`README.zh.md`](README.zh.md)、[`dsh-oss-mobile/README.zh.md`](dsh-oss-mobile/README.zh.md)、[`docs/ARCHITECTURE.zh.md`](docs/ARCHITECTURE.zh.md)、[`docs/COST.zh.md`](docs/COST.zh.md)、[`docs/MARKET.zh.md`](docs/MARKET.zh.md)、[`VERIFICATION.zh.md`](VERIFICATION.zh.md)。
+中文版文档：[`README.zh.md`](README.zh.md)、[`dsh-oss-mobile/README.zh.md`](dsh-oss-mobile/README.zh.md)、[`docs/ARCHITECTURE.zh.md`](docs/ARCHITECTURE.zh.md)、[`docs/SECURITY.zh.md`](docs/SECURITY.zh.md)、[`docs/COST.zh.md`](docs/COST.zh.md)、[`docs/MARKET.zh.md`](docs/MARKET.zh.md)、[`VERIFICATION.zh.md`](VERIFICATION.zh.md)。
 
 ## 插件索引（「发现」标签页）
 
@@ -80,6 +81,8 @@ chmod +x build.sh
 脚本会从 `../dsh-oss-mobile/pwa/public/` 刷新 `assets/www/`（排除可下载的 APK），使用 `aapt2`、`javac`、`d8` 和 `zipalign` 编译 WebView Activity，首次运行时创建本地调试密钥库，并输出 `DSH-Mobile.apk`。Android App 通过虚拟来源 `https://appassets.local` 加载打包资源且不使用网络缓存，因此更新 APK 后会立即替换 UI。
 
 ## 安全与仓库卫生
+
+完整的威胁模型、密码学设计、凭证生命周期、剩余风险和部署检查清单见 [`docs/SECURITY.zh.md`](docs/SECURITY.zh.md)。
 
 - 不提交任何凭据、配对密钥、设备 ID、签名密钥、截图或个人主机数据。
 - `dist/` 和 GitHub Releases 中的 APK 只包含 App 代码/资源，并使用本地调试密钥签名；签名密钥本身不提交。
