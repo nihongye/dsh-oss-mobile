@@ -4,8 +4,14 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { Bridge } from '../lib/bridge.js'
+import { Bridge, MAX_ARTIFACTS_PER_SESSION } from '../lib/bridge.js'
+import { DEFAULT_CONFIG } from '../lib/credential.js'
 import { randomBytes } from '../lib/crypto.js'
+
+test('default artifact limits allow 100 files up to 128 MiB each', () => {
+  assert.equal(MAX_ARTIFACTS_PER_SESSION, 100)
+  assert.equal(DEFAULT_CONFIG.maxArtifactBytes, 128 * 1024 * 1024)
+})
 
 test('artifact sync includes the file update time without adding payload fields', async () => {
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'dsh-oss-artifact-'))

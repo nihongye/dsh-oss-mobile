@@ -52,6 +52,7 @@ const state = {
   contentKey: null,
   collapsedGroups: new Set(),
   collapsedSubagents: new Set(),
+  artifactsExpanded: false,
   sortMode: 'recent',
   newSessionWorkspaceId: null,
   newSessionModel: null,
@@ -739,6 +740,7 @@ function resetRuntime() {
   state.composerFiles = []
   state.expanded = new Set()
   state.collapsedSubagents = new Set()
+  state.artifactsExpanded = false
   state.sessionStack = []
   state.requestedSessions = new Set()
   state.newSessionWorkspaceId = null
@@ -1554,6 +1556,7 @@ function renderArtifactPreview() {
 function openNewSession() {
   state.composerPicker = null
   state.showRoundsSheet = false
+  state.artifactsExpanded = false
   state.view = 'new'
   state.activeSessionId = null
   state.pendingNewSessionId = null
@@ -1582,6 +1585,7 @@ async function requestSubagentSession(sessionId) {
 function showSession(id) {
   state.composerPicker = null
   state.showRoundsSheet = false
+  state.artifactsExpanded = false
   state.activeSessionId = id
   state.view = 'session'
   state.forceScrollBottom = true
@@ -1636,6 +1640,7 @@ function backFromSession() {
 function backToList() {
   state.composerPicker = null
   state.showRoundsSheet = false
+  state.artifactsExpanded = false
   state.view = 'list'
   state.activeSessionId = null
   state.pendingNewSessionId = null
@@ -2810,9 +2815,29 @@ function renderArtifacts(artifacts) {
     return true
   })
   if (unique.length === 0) return null
+  const ordered = unique
+    .map((artifact, index) => ({ artifact, index }))
+    .sort((left, right) => {
+      const leftTime = Number.isFinite(left.artifact.updatedAt) ? left.artifact.updatedAt : 0
+      const rightTime = Number.isFinite(right.artifact.updatedAt) ? right.artifact.updatedAt : 0
+      if (leftTime !== rightTime) return rightTime - leftTime
+      return left.index - right.index
+    })
+    .map(item => item.artifact)
+  const latestLimit = 3
+  const visible = state.artifactsExpanded ? ordered : ordered.slice(0, latestLimit)
   return h('div', { class: 'artifacts', id: 'artifacts-section' },
-    h('div', { class: 'small', style: { fontWeight: 600 } }, '产物'),
-    ...unique.map(artifact => {
+    h('div', { class: 'artifacts-head' },
+      h('div', { class: 'small', style: { fontWeight: 600 } }, `产物 · ${ordered.length}`),
+      ordered.length > latestLimit
+        ? h('button', {
+            type: 'button', id: 'artifacts-toggle', class: 'artifacts-toggle',
+            'aria-expanded': state.artifactsExpanded ? 'true' : 'false',
+            onClick: () => { state.artifactsExpanded = !state.artifactsExpanded; render() },
+          }, state.artifactsExpanded ? '收起' : `展开全部（${ordered.length}）`)
+        : null,
+    ),
+    ...visible.map(artifact => {
       const kind = artifactKind(artifact)
       const label = artifact.name || artifact.id
       const updated = Number.isFinite(artifact.updatedAt) ? artifact.updatedAt : 0
@@ -3616,10 +3641,14 @@ function closeRoundsSheet() {
   render()
 }
 
-function jumpToRound(round) {
+function closeRoundsSheetWith(action) {
   state.showRoundsSheet = false
   render()
-  requestAnimationFrame(() => {
+  if (action) requestAnimationFrame(action)
+}
+
+function jumpToRound(round) {
+  closeRoundsSheetWith(() => {
     const target = Number.isFinite(round?.anchorSeq)
       ? document.getElementById(`timeline-seq-${round.anchorSeq}`)
       : null
@@ -3632,7 +3661,20 @@ function renderRoundsSheet() {
   const meta = state.activeSessionId ? findSessionMeta(state.activeSessionId) : null
   const data = meta ? state.sessions.get(meta.id)?.data : null
   const rounds = buildTimelineRounds(Array.isArray(data?.items) ? data.items : [])
+  const artifactList = meta?.artifacts || data?.artifacts || []
+  const hasArtifacts = Array.isArray(artifactList) && artifactList.length > 0
   const body = []
+  body.push(h('div', { class: 'nav-actions' },
+    h('button', {
+      type: 'button', class: 'nav-action-btn',
+      onClick: () => closeRoundsSheetWith(jumpToTop),
+    }, '↑ 顶部'),
+    h('button', {
+      type: 'button', class: 'nav-action-btn',
+      onClick: () => closeRoundsSheetWith(jumpToArtifacts),
+    }, hasArtifacts ? '↓ 产物' : '↓ 底部'),
+  ))
+  body.push(h('div', { class: 'nav-section-title' }, `轮次 / 用户消息${rounds.length > 0 ? ` · ${rounds.length}` : ''}`))
   if (rounds.length === 0) {
     body.push(h('div', { class: 'picker-empty' }, '当前会话还没有可跳转的用户消息。'))
   } else {
@@ -3659,7 +3701,7 @@ function renderRoundsSheet() {
   },
     h('div', { class: 'sheet rounds-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'rounds-sheet-title' },
       h('div', { class: 'sheet-head' },
-        h('h2', { id: 'rounds-sheet-title' }, '跳转到轮次 / 用户消息'),
+        h('h2', { id: 'rounds-sheet-title' }, '会话导航'),
         h('button', { type: 'button', class: 'chip-btn', onClick: closeRoundsSheet }, '关闭'),
       ),
       h('div', { class: 'picker-body rounds-body' }, ...body),
@@ -3671,21 +3713,12 @@ function renderSessionNav(meta, data, hasArtifacts) {
   if (!data) return null
   const rounds = buildTimelineRounds(Array.isArray(data.items) ? data.items : [])
   if (rounds.length === 0 && !hasArtifacts) return null
-  return h('nav', { class: 'session-nav', 'aria-label': '会话跳转' },
-    h('button', {
-      type: 'button', id: 'nav-top', class: 'nav-btn', title: '回到会话顶部',
-      onClick: jumpToTop,
-    }, '↑ 顶部'),
-    h('button', {
-      type: 'button', id: 'nav-rounds', class: 'nav-btn', title: '按轮次或用户消息跳转',
-      onClick: openRoundsSheet,
-    }, rounds.length > 0 ? `轮次 ${rounds.length}` : '轮次'),
-    h('button', {
-      type: 'button', id: 'nav-artifacts', class: 'nav-btn',
-      title: hasArtifacts ? '跳到产物区' : '跳到会话底部',
-      onClick: jumpToArtifacts,
-    }, hasArtifacts ? '↓ 产物' : '↓ 底部'),
-  )
+  return h('button', {
+    type: 'button', id: 'session-nav-btn', class: 'session-nav',
+    'aria-label': '会话导航：顶部、轮次、产物',
+    title: '会话导航：顶部 / 轮次 / 产物',
+    onClick: openRoundsSheet,
+  }, '↕ 导航')
 }
 
 function renderSessionView(index, meta, data) {
@@ -4010,8 +4043,8 @@ function syncBottomLayout() {
     document.documentElement.style.setProperty('--composer-height', composerValue)
   }
   const navEl = document.querySelector('.session-nav')
-  const navHeight = navEl ? navEl.getBoundingClientRect().height + 12 : 0
-  const reserve = Math.round(Math.max(20, composerHeight + navHeight + 20))
+  const navHeight = navEl ? navEl.getBoundingClientRect().height + 8 : 0
+  const reserve = Math.round(Math.max(20, composerHeight + navHeight + 16))
   const reserveValue = `${reserve}px`
   if (document.documentElement.style.getPropertyValue('--content-bottom-padding') !== reserveValue) {
     document.documentElement.style.setProperty('--content-bottom-padding', reserveValue)
@@ -4089,7 +4122,7 @@ function render(force = true) {
   const sheetKey = JSON.stringify({
     device: state.showDeviceSheet === true,
     rounds: state.showRoundsSheet
-      ? `${state.sessions.get(state.activeSessionId)?.etag || ''}:${state.sessions.get(state.activeSessionId)?.data?.items?.length || 0}`
+      ? `${state.sessions.get(state.activeSessionId)?.etag || ''}:${state.sessions.get(state.activeSessionId)?.data?.items?.length || 0}:${(findSessionMeta(state.activeSessionId)?.artifacts || state.sessions.get(state.activeSessionId)?.data?.artifacts || []).length}`
       : false,
     picker: state.composerPicker || null,
     preview: state.artifactPreview ? {

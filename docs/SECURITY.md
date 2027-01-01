@@ -2,7 +2,7 @@
 
 English | [中文](SECURITY.zh.md)
 
-This document describes the security design and threat model of DSH OSS Mobile. It covers the current implementation (plugin 0.3.2 / Android app 1.13). It is a design document, not a formal third-party audit. For the operating model and data flow see [ARCHITECTURE.md](ARCHITECTURE.md); for test results see [VERIFICATION.md](../VERIFICATION.md).
+This document describes the security design and threat model of DSH OSS Mobile. It covers the current implementation (plugin 0.3.3 / Android app 1.14). It is a design document, not a formal third-party audit. For the operating model and data flow see [ARCHITECTURE.md](ARCHITECTURE.md); for test results see [VERIFICATION.md](../VERIFICATION.md).
 
 ## 1. Scope and assumptions
 

@@ -26,7 +26,7 @@ const MAX_SESSIONS = 40
 const MAX_SUBAGENTS = 200
 const MAX_SUBAGENTS_PER_ROOT = 60
 const MAX_COMMAND_RESULTS = 30
-const MAX_ARTIFACTS_PER_SESSION = 30
+export const MAX_ARTIFACTS_PER_SESSION = 100
 
 function safeString(value, fallback = '') {
   return typeof value === 'string' ? value : fallback

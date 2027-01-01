@@ -2,7 +2,7 @@
 
 [English](SECURITY.md) | 中文
 
-本文说明 DSH OSS Mobile 的安全设计与威胁模型，覆盖当前实现（插件 0.3.2 / Android App 1.13）。它是设计文档，不是正式的第三方安全审计。运行模型和数据流见 [ARCHITECTURE.zh.md](ARCHITECTURE.zh.md)；测试结果见 [VERIFICATION.zh.md](../VERIFICATION.zh.md)。
+本文说明 DSH OSS Mobile 的安全设计与威胁模型，覆盖当前实现（插件 0.3.3 / Android App 1.14）。它是设计文档，不是正式的第三方安全审计。运行模型和数据流见 [ARCHITECTURE.zh.md](ARCHITECTURE.zh.md)；测试结果见 [VERIFICATION.zh.md](../VERIFICATION.zh.md)。
 
 ## 1. 范围与假设
 
