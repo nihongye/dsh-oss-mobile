@@ -51,6 +51,28 @@ function textFromBlocks(blocks) {
     .trim()
 }
 
+function blocksFromMessage(blocks) {
+  if (!Array.isArray(blocks)) return []
+  return blocks
+    .filter(block => block && block.type === 'text' && typeof block.text === 'string')
+    .map(block => block.text)
+}
+
+function noticeTextFromBlocks(blocks, summary) {
+  const texts = blocksFromMessage(blocks)
+  if (summary && texts.length > 0 && texts[0].trim() === summary) {
+    texts.shift()
+  }
+  return limitText(texts.join('\n').trim(), 8000)
+}
+
+const SUBAGENT_STOP_REASONS = new Set(['completed', 'aborted', 'error', 'max-tokens', 'refusal'])
+
+function subagentStopReason(value) {
+  if (typeof value !== 'string' || value === '') return undefined
+  return SUBAGENT_STOP_REASONS.has(value) ? value : 'unknown'
+}
+
 function filesFromBlocks(blocks) {
   if (!Array.isArray(blocks)) return []
   const files = []
@@ -406,20 +428,62 @@ export function buildTimeline(events) {
         break
       }
       case 'user/message': {
-        const sourceKind = data.source?.kind
-        if (sourceKind !== 'user') break
-        const text = textFromBlocks(data.content)
-        const files = filesFromBlocks(data.content)
-        if (text === '' && files.length === 0) break
-        flushActivity(activity, items)
-        activity = null
-        items.push({
-          type: 'user',
-          seq: event.seq,
-          time: event.time,
-          text,
-          ...(files.length > 0 ? { files } : {}),
-        })
+        const source = data.source && typeof data.source === 'object' ? data.source : {}
+        const sourceKind = source.kind
+        if (sourceKind === 'user') {
+          const text = textFromBlocks(data.content)
+          const files = filesFromBlocks(data.content)
+          if (text === '' && files.length === 0) break
+          flushActivity(activity, items)
+          activity = null
+          items.push({
+            type: 'user',
+            seq: event.seq,
+            time: event.time,
+            text,
+            ...(files.length > 0 ? { files } : {}),
+          })
+          break
+        }
+        if (sourceKind !== 'subagent-settled' && sourceKind !== 'agent-message') break
+        const senderSessionId = typeof source.senderSessionId === 'string' && source.senderSessionId
+          ? limitText(source.senderSessionId, 200)
+          : undefined
+        if (sourceKind === 'subagent-settled') {
+          const summary = typeof source.summary === 'string' && source.summary
+            ? limitText(source.summary, 2000)
+            : ''
+          const stopReason = subagentStopReason(source.stopReason)
+          const text = noticeTextFromBlocks(data.content, summary)
+          if (!summary && !text && !stopReason && !senderSessionId) break
+          flushActivity(activity, items)
+          activity = null
+          items.push({
+            type: 'subagent',
+            kind: 'settled',
+            id: `subagent-settled:${event.seq}`,
+            seq: event.seq,
+            time: event.time,
+            ...(stopReason ? { stopReason } : {}),
+            ...(summary ? { summary } : {}),
+            ...(senderSessionId ? { senderSessionId } : {}),
+            ...(text ? { text } : {}),
+          })
+        } else {
+          const text = limitText(textFromBlocks(data.content), 8000)
+          if (!text && !senderSessionId) break
+          flushActivity(activity, items)
+          activity = null
+          items.push({
+            type: 'subagent',
+            kind: 'message',
+            id: `agent-message:${event.seq}`,
+            seq: event.seq,
+            time: event.time,
+            ...(senderSessionId ? { senderSessionId } : {}),
+            ...(text ? { text } : {}),
+          })
+        }
         break
       }
       case 'deliverables/presented': {
@@ -548,8 +612,12 @@ export function summarizeEvents(events) {
   let context = null
   let firstUserText = null
   let lastSeq = -1
+  let lastActivityAt = 0
   for (const event of sorted) {
     lastSeq = Math.max(lastSeq, event.seq)
+    if (typeof event.time === 'number' && Number.isFinite(event.time)) {
+      lastActivityAt = Math.max(lastActivityAt, event.time)
+    }
     const data = event.data && typeof event.data === 'object' ? event.data : {}
     if (event.type === 'session/title' && typeof data.title === 'string' && data.title.trim() !== '') {
       title = data.title.trim()
@@ -601,8 +669,68 @@ export function summarizeEvents(events) {
   if (derivedContext === null) derivedContext = null
   return {
     title, model, permission, goal, context: derivedContext,
-    tokenUsage: tokenUsageFromEvents(sorted), firstUserText, lastSeq,
+    tokenUsage: tokenUsageFromEvents(sorted), firstUserText, lastSeq, lastActivityAt,
   }
+}
+
+/**
+ * Fold the parent-owned durable direct-child catalog from raw events.
+ * This mirrors the DSH `subagentCatalog` projection without requiring a live
+ * Session and exposes only child identity/discovery fields.
+ * @param {readonly any[]} events chronological Session events.
+ * @returns {Array<{id:string, createdAt:number, mode:string, label?:string, name?:string}>}
+ */
+export function subagentCatalogFromEvents(events) {
+  const catalog = []
+  const indexById = new Map()
+  for (const event of [...events].sort((left, right) => left.seq - right.seq)) {
+    if (event.type !== 'subagent/catalog') continue
+    const data = event.data && typeof event.data === 'object' ? event.data : {}
+    const id = typeof data.childId === 'string' && data.childId ? limitText(data.childId, 200) : ''
+    if (!id) continue
+    const mode = data.mode === 'one-shot' || data.mode === 'continuable' || data.mode === 'external'
+      ? data.mode
+      : 'unknown'
+    const entry = {
+      id,
+      createdAt: typeof data.childCreatedAt === 'number' && Number.isFinite(data.childCreatedAt)
+        ? data.childCreatedAt
+        : 0,
+      mode,
+      ...(typeof data.label === 'string' && data.label ? { label: limitText(data.label, 500) } : {}),
+      ...(typeof data.name === 'string' && data.name ? { name: limitText(data.name, 120) } : {}),
+    }
+    const existing = indexById.get(id)
+    if (existing === undefined) {
+      indexById.set(id, catalog.length)
+      catalog.push(entry)
+    } else {
+      catalog[existing] = entry
+    }
+  }
+  return catalog
+}
+
+/**
+ * Read the child's own durable descriptor identity, last-wins.
+ * @param {readonly any[]} events chronological Session events.
+ * @returns {{mode:'one-shot'|'continuable', label?:string}|null}
+ */
+export function subagentIdentityFromEvents(events) {
+  let identity = null
+  for (const event of [...events].sort((left, right) => left.seq - right.seq)) {
+    if (event.type !== 'subagent/descriptor') continue
+    const data = event.data && typeof event.data === 'object' ? event.data : {}
+    if (data.mode !== 'one-shot' && data.mode !== 'continuable') {
+      identity = null
+      continue
+    }
+    identity = {
+      mode: data.mode,
+      ...(typeof data.label === 'string' && data.label ? { label: limitText(data.label, 500) } : {}),
+    }
+  }
+  return identity
 }
 
 /** Fallback title from the first human prompt. */

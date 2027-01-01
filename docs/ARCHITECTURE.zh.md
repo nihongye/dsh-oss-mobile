@@ -60,7 +60,7 @@
 
 - `index.js` — 注册 DSH 插件，注入所需服务，在 `/dsh-oss-mobile/api` 下挂载 HTTP 路由，并订阅会话/Agent/Workspace 事件。
 - `lib/bridge.js` — bridge 运行时：OSS 客户端与 STS 生命周期、index/session 发布、命令轮询与执行、审批/问答处理、队列/实时阶段/Token/Workspace 投影、产物上传、bootstrap 刷新。
-- `lib/timeline.js` — 纯投影：`buildTimeline`、`summarizeEvents`、`tokenUsageFromEvents`/`normalizeTokenUsage`；面向手机的安全时间线；过程卡片聚合、模型重试/终止错误卡片、已处理审批记录和工具失败元数据。
+- `lib/timeline.js` — 纯投影：`buildTimeline`、`summarizeEvents`、`tokenUsageFromEvents`/`normalizeTokenUsage`、`subagentCatalogFromEvents`、`subagentIdentityFromEvents`；面向手机的安全时间线；过程卡片聚合、模型重试/终止错误卡片、已处理审批记录、父会话子智能体完成/消息通知和工具失败元数据。
 - `lib/oss.js` — 阿里云 STS `AssumeRole` 以及带签名的 OSS REST 操作，包括列出、获取/写入/删除、带 ETag 的条件请求和 CORS 查询。
 - `lib/crypto.js` — 带 AAD 绑定的 AES-256-GCM JSON/二进制信封。
 - `lib/credential.js` — 凭据文件/文本解析、私有状态/凭据存储、设置解析、配对密钥轮换。
@@ -118,8 +118,8 @@ Cloud Shell 中不需要管理员 AK。如果 RAM 用户已有 AccessKey，需�
 | 对象 | 公开？ | 写入方 | 用途 |
 |---|---|---|---|
 | `<prefix>/<deviceId>/bootstrap.json` | 是（对象 ACL） | Host | 加密的 STS 凭据 + 路由元数据 |
-| `<prefix>/<deviceId>/index.json` | 否 | Host | 加密的会话列表/元数据、目录、Workspaces、命令结果、generatedAt |
-| `<prefix>/<deviceId>/sessions/<sessionId>.json` | 否 | Host | 单个会话的加密时间线和产物元数据 |
+| `<prefix>/<deviceId>/index.json` | 否 | Host | 加密的会话列表/元数据、子智能体目录元数据、目录、Workspaces、命令结果、generatedAt |
+| `<prefix>/<deviceId>/sessions/<sessionId>.json` | 否 | Host | 单个根会话或按需请求的子智能体会话的加密时间线和产物元数据 |
 | `<prefix>/<deviceId>/commands/<id>.json` | 否 | 手机 | 加密的一次性命令 |
 | `<prefix>/<deviceId>/uploads/<id>` | 否 | 手机 | 加密文件上传；Host 暂存后删除 |
 | `<prefix>/<deviceId>/artifacts/<id>` | 否 | Host | 加密的已展示产物；按内容寻址 |
@@ -135,8 +135,9 @@ Cloud Shell 中不需要管理员 AK。如果 RAM 用户已有 AccessKey，需�
 - 事件监听器以 450 毫秒防抖触发 `markDirty`；Assistant 流实时阶段变化使用 800 毫秒定时器。
 - 20 秒的 housekeeping tick 会在需要时刷新 STS，并在超过 12 秒没有发布时安排一次发布。
 - 命令轮询每 1.2 秒运行一次（LIST commands 前缀）。
-- `publish` 列出 DSH 会话，过滤 subagent/归档/空白会话，保留最新 40 个，刷新会话负载并写入变化的对象。
-- 会话负载只包含时间线条目及元数据：标题、模型、权限、目标、上下文压力、累计 Token 用量、队列、当前实时阶段、产物、会话 ETag 和最后序号。
+- `publish` 保留最新 40 个普通根会话（隐藏归档会话和未运行的空白会话），并在顶层 `subagents` 数组中发布可达子智能体元数据，每个根最多 60 个子级、总共最多 200 条元数据。每个子智能体条目携带父/根会话、模式/标签/名称、运行状态、耗时、Token 和模型提示，以及是否可打开/可继续/外部任务。
+- 根会话负载按原有方式构建。子会话的 `sessions/<id>.json` 正文只有在手机发送 `requestSession` 命令将该子会话标记为已请求后，才会构建并上传；仅有目录元数据不会上传子会话时间线。
+- 会话负载只包含时间线条目及元数据：标题、模型、权限、目标、上下文压力、累计 Token 用量、队列、当前实时阶段、产物、会话 ETag 和最后序号。父会话时间线包含子智能体完成通知和消息转发，带有停止原因/发送方身份。
 - 顶层 index 还包含 `pending` 列表，列出所有活跃的审批/问答，包括手机看不到的会话（归档或 subagent 会话）中的请求；每个条目都带有所属会话，手机可直接回答。
 - 实时阶段由 `agent/assistant-stream` 和活跃工具调用推导：`thinking`、生成/准备/工具阶段，且只包含工具名称。
 - 命令解密、执行、记录到有界的 `commandResults` 列表后删除。命令结果 AAD/ID 绑定到命令身份。
@@ -144,23 +145,25 @@ Cloud Shell 中不需要管理员 AK。如果 RAM 用户已有 AccessKey，需�
 ### 手机侧
 
 - 页面可见（前台）时每 2 秒轮询 `index.json`，带 `If-None-Match`；从计费角度看，304 仍然是一次 OSS GET 请求。
-- index 变化时更新状态，并且只在当前会话对象 ETag 不同时获取它。
+- index 变化时更新状态，并且只在当前会话对象 ETag 不同时获取它。打开子智能体且 index 条目还没有会话 ETag 时，App 发送 `requestSession`；下一次 index 发布该 ETag 后，再获取子会话对象。
 - 打开会话/新建会话会安排一次立即轮询；发送命令后再约 350 毫秒轮询一次，并在约 1.2 秒时跟进一次。
 - 命令加密后写入唯一命令对象；上传是 `uploads/` 下的加密对象。
 - App UI 位于 `https://appassets.local`；OSS CORS 应允许 `*`（默认）或该源。
 
 ### 命令类型
 
-- `send` — 提示会话（已有或新建），可带上传；普通消息使用 DSH 队列模式。
+- `send` — 提示会话（已有或新建），可带上传；普通消息使用 DSH 队列模式。新会话接受 `workspaceId` 和 `modelProvider`/`modelId`/`reasoningEffort`；子智能体子级只接受文本，并由 Host 恢复其存活的根会话后通过 DSH `subagents.prompt` 路由。
 - `answer` — 审批结果或结构化问题答案。
-- `steerQueued` — 将 `next-turn` 排队项移入当前轮。
-- `selectModel`、`setPermission`、`cancel`、`refresh`。
+- `steerQueued` — 将 `next-turn` 排队项移入当前轮（仅根会话；子智能体会被拒绝）。
+- `requestSession` — 将已知的本地子智能体标记为下次发布会按需上传其时间线。
+- `selectModel`、`setPermission`、`cancel`、`refresh`。`cancel` 对子会话使用 `subagents.interruptByUser`；子会话的模型/权限切换会被拒绝，因为子级继承权限策略。
 
 ## 7. 语义投影
 
-- **时间线**：按时间顺序的用户消息、Assistant 文本（包括附着在工具调用消息上的叙述）、聚合过程卡片、已处理的审批记录、模型重试卡片和终止回合错误卡片。不包含工具参数、工具结果和原始思考文本。过程卡片包含步骤数、工具调用数、思考段数/字符数、耗时、各工具调用次数，以及工具失败代码/面向用户的原因（不含工具结果内容）。重试卡片显示最新重试状态、尝试次数/上限、失败消息和代码；终止错误覆盖 `turn/end` error 和崩溃中断的回合，并隐藏提供方 AUTH 诊断内容。
+- **时间线**：按时间顺序的用户消息、Assistant 文本（包括附着在工具调用消息上的叙述）、聚合过程卡片、已处理的审批记录、模型重试卡片、终止回合错误卡片，以及父会话中的 `subagent-settled`/`agent-message` 通知（停止原因、发送方 ID、安全摘要/收尾文本）。不包含工具参数、工具结果和原始思考文本。过程卡片包含步骤数、工具调用数、思考段数/字符数、耗时、各工具调用次数，以及工具失败代码/面向用户的原因（不含工具结果内容）。重试卡片显示最新重试状态、尝试次数/上限、失败消息和代码；终止错误覆盖 `turn/end` error 和崩溃中断的回合，并隐藏提供方 AUTH 诊断内容。
 - **Token 用量**：累计分桶 `uncachedInputTokens`、`cacheReadTokens`、`cacheWriteTokens`、`outputTokens`，以及派生总量和缓存命中率。实时时使用 DSH 的 `tokenUsage` 投影，否则使用事件日志回退，并采用相同的重试/替换规则。
-- **会话/Workspaces**：会话按 DSH Workspace 注册表顺序分组，默认隐藏归档会话，未分组会话置后，按更新时间排序且固定会话优先。
+- **会话/Workspaces**：手机默认按最近会话活动（`lastActivityAt`，最新事件时间，回退到摘要更新时间）排序的扁平列表展示，固定会话优先。可切换为不按更新排序、按 DSH Workspace 注册表顺序分组（未分组置后）；归档会话仍隐藏，空白会话在运行前隐藏。新建会话可选择一个已有 Workspace 和模型；Host 传递 `workspaceId`，并在首次提示前应用所选模型。
+- **子智能体**：Host 读取父会话 `subagent/catalog` 事实和子会话 `subagent/descriptor` 身份，发布直接子级元数据和耗时，并允许手机打开只读的一次性子会话、仅展示元数据的外部任务叶子，以及可发送纯文本后续消息和停止的可继续子会话。父会话中的完成/消息通知以类似触发卡片的样式渲染，并可打开子会话。
 - **队列**：`next-turn` 条目可通过 `立即发送` 转向；`next-step` 条目已经在转向中，显示在单独分组（`已加入当前轮` / `待下一步`）。
 - **产物**：已展示文件按内容寻址。手机预览图片、文本/Markdown/JSON/代码和沙箱 HTML；超过 3 MiB 的 HTML 拒绝预览（不截断）。下载始终是完整的解密文件。
 - **待处理审批/问答**：Host 在所有 Agent scope 监听，将待处理请求同时发布到所属会话和顶层 `pending` 列表，并让手机回答与本地 DSH UI 竞争。本地链没有桌面回答者时（审批返回 `unavailable`，问题抛出 `NO_PROVIDER`）不再立即结束请求，手机仍可回答。先到者胜出，并暴露一条处理结果记录供 DSH Client 结束本地待处理 UI。已处理的审批还会投影为时间线记录。
@@ -181,6 +184,8 @@ Cloud Shell 中不需要管理员 AK。如果 RAM 用户已有 AccessKey，需�
 - 会话视图的后台更新使用内容签名：实时阶段或相对时间变化不会重建时间线；只有相关元数据/会话数据变化时才重建内容。
 - 当内容根节点内的文本输入（例如问题的自定义答案输入框）处于焦点时，后台渲染会延后；输入区本身从不阻塞内容更新。
 - 模型、权限和附件操作是与发送/停止同一行的紧凑图标按钮。点击模型/权限打开面板，其标题和选中勾选标记反映实时当前模型/推理强度/权限；面板从最新 index 读取当前状态。
+- 列表工具栏在 `最近更新` 和 `按分组` 之间切换；新会话视图提供工作区/模型选项按钮并打开选择面板。会话视图渲染可折叠的子智能体区域，带有状态/模式/耗时徽章；子会话视图显示父会话链接，隐藏模型/权限/附件控件，并且只为可继续子会话显示纯文本续接输入区。
+- 父会话子智能体通知是可折叠卡片，按停止原因显示本地化标题；展开内容使用同一安全 Markdown 渲染器，并在发送方可打开时提供 `打开子会话` 操作。
 - 产物预览是带缩放控件的模态面板（−/+/重置，25% 步进，最高 400%），图片/文本/HTML 支持双指缩放。预览 DOM 不会被后台轮询重建。
 - 时间线错误、重试和审批记录卡片由时间线条目渲染。顶层 index 中的待处理审批/问答会显示在会话列表、会话视图和新会话视图中；属于其他会话的请求会标注该会话名称。
 - 离线/本地渲染栈使用无框架的原生 DOM 辅助函数（`h`）；Markdown 通过使用文本节点的安全子集渲染器渲染。
@@ -188,7 +193,7 @@ Cloud Shell 中不需要管理员 AK。如果 RAM 用户已有 AccessKey，需�
 ## 10. 安全模型
 
 - 配对密钥是信任根；OSS 对象在上传前加密，Host 不依赖 Bucket 私密性来保证机密性。
-- 工具参数、工具结果内容和原始思考文本不会上传。过程卡片可以携带工具名称、失败代码和面向用户的失败原因；审批记录携带面向用户的工具名称和原因。这些是用户可见的诊断信息，不是原始工具结果负载。
+- 工具参数、工具结果内容和原始思考文本不会上传。过程卡片可以携带工具名称、失败代码和面向用户的失败原因；审批记录携带面向用户的工具名称和原因。子智能体目录元数据、父会话完成/消息通知和被请求的子会话时间线遵循相同规则。这些是用户可见的诊断信息，不是原始工具结果负载。
 - 只有 `bootstrap.json` 是 public-read；其内容是密文。拥有密文但没有配对密钥的攻击者无法恢复 STS 凭据。
 - STS 限制凭据生命周期；角色/权限限定在 Bucket/前缀内。生成的开通脚本仅在开通期间临时附加 `AliyunOSSFullAccess`，随后分离。
 - 按电脑开通会隔离 RAM 用户、角色、策略、AccessKey 和前缀，使一次 AccessKey 泄露可以单独吊销；旧模式共享同一个 AccessKey。Host 会记录 `pcName` 并加入 AssumeRole 会话名，便于在 ActionTrail 中关联。
@@ -202,13 +207,13 @@ Cloud Shell 中不需要管理员 AK。如果 RAM 用户已有 AccessKey，需�
 - STS 过期：Host 在到期前刷新；App 在接近到期或遇到 403 时刷新 bootstrap。
 - OSS 请求失败/网络变化：UI 保留最后已知状态，在下一次轮询时重试，并显示错误/toast。
 - 命令投递在 Host 崩溃时不保证恰好一次：命令执行后被删除；如果 Host 在删除前崩溃，重试可能重复非幂等操作。命令结果在 `index.json` 中限制为 30 条。
-- 只同步最新 40 个普通会话；归档会话隐藏；subagent/侧会话不显示。
+- 只同步最新 40 个普通根会话；归档会话隐藏。子智能体元数据每个根最多 60 条、总共最多 200 条，子会话正文按需加载。外部任务条目没有本地子会话；一次性子会话只读；可继续子会话接受纯文本后续消息和停止，但不支持切换模型/权限、附件或队列转向。
 - 没有 App 内实时摄像头二维码扫码；没有任意队列编辑/删除/分叉（fork）；没有目标编辑；时间线中不内联预览图片。
 - 多台手机共享同一个配对密钥，不存在按设备维度的身份/吊销列表。
 
 ## 12. 构建、测试与发布
 
-- `cd dsh-oss-mobile && npm test` 运行 Node 测试套件（加密、时间线/隐私、凭据解析/导入、包括无回答者回退的审批/问答竞态、错误/重试/审批投影、队列、实时阶段、Token 用量、Workspaces、命令、Client 处理结果同步、STS 有效期）。
+- `cd dsh-oss-mobile && npm test` 运行 Node 测试套件（加密、时间线/隐私、子智能体通知/目录与按需发布、续接/停止和 requestSession 路由、新建会话的工作区/模型选择、凭据解析/导入、包括无回答者回退的审批/问答竞态、错误/重试/审批投影、队列、实时阶段、Token 用量、Workspaces、命令、Client 处理结果同步、STS 有效期）。
 - `cd android && ./build.sh` 需要 JDK 11+（推荐 JDK 17+）、Android SDK Platform 37 和 Build-Tools 37+；输出 `DSH-Mobile.apk`。
 - APK 和源码通过仓库分发；Release 由带标签的提交创建并附加 APK（`dist/DSH-Mobile.apk`）。
 - 插件索引及上架方式见 [MARKET.zh.md](MARKET.zh.md)；DSH 当前没有内置的官方统一插件市场，而是使用自定义插件索引。

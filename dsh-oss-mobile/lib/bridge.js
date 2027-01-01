@@ -11,7 +11,10 @@ import {
   base64url, decryptBinary, decryptJson, encryptBinary, encryptJson, randomId, sha256Hex,
 } from './crypto.js'
 import { assumeRole, OssClient } from './oss.js'
-import { buildTimeline, fallbackTitle, normalizeTokenUsage, summarizeEvents } from './timeline.js'
+import {
+  buildTimeline, fallbackTitle, normalizeTokenUsage, subagentCatalogFromEvents,
+  subagentIdentityFromEvents, summarizeEvents,
+} from './timeline.js'
 import {
   normalizePcName, parseCredentialText, resolveSettings, roleSessionNameFor, saveConfigPatch, rotatePairingKey, updateDeviceName, dataDir,
 } from './credential.js'
@@ -20,6 +23,8 @@ import { makeQrSvg } from './qr.js'
 
 const STS_REFRESH_BEFORE_MS = 15 * 60 * 1000
 const MAX_SESSIONS = 40
+const MAX_SUBAGENTS = 200
+const MAX_SUBAGENTS_PER_ROOT = 60
 const MAX_COMMAND_RESULTS = 30
 const MAX_ARTIFACTS_PER_SESSION = 30
 
@@ -33,6 +38,48 @@ function encodeKey(key) {
 
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error)
+}
+
+function limitedText(value, max) {
+  if (typeof value !== 'string' || value === '') return ''
+  return value.length > max ? `${value.slice(0, max)}…` : value
+}
+
+function normalizeSubagentMode(value) {
+  return value === 'one-shot' || value === 'continuable' || value === 'external' ? value : 'unknown'
+}
+
+function normalizeSubagentIdentity(value) {
+  if (!value || typeof value !== 'object') return null
+  if (value.mode !== 'one-shot' && value.mode !== 'continuable') return null
+  return {
+    mode: value.mode,
+    ...(typeof value.label === 'string' && value.label ? { label: limitedText(value.label, 500) } : {}),
+  }
+}
+
+function subagentTimingView(value) {
+  if (!value || typeof value !== 'object') return null
+  const timing = { settledMs: Math.max(0, Number(value.settledMs) || 0) }
+  if (value.active && typeof value.active === 'object'
+    && Number.isFinite(value.active.since) && Number.isFinite(value.active.through)) {
+    timing.active = { since: value.active.since, through: value.active.through }
+  }
+  if (typeof value.lastTurnCompleted === 'boolean') timing.lastTurnCompleted = value.lastTurnCompleted
+  if (typeof value.lastTurnEndedAt === 'number' && Number.isFinite(value.lastTurnEndedAt)) {
+    timing.lastTurnEndedAt = value.lastTurnEndedAt
+  }
+  return timing
+}
+
+function subagentErrorText(error) {
+  const code = typeof error?.code === 'string' ? error.code : ''
+  if (code === 'subagent/not-resumable') return '该子智能体为一次性任务，不能继续发送消息'
+  if (code === 'subagent/delivery-unavailable') return '子智能体暂时无法接收后续消息（可能需要恢复父会话或已达到并发上限）'
+  if (code === 'subagent/unauthorized') return '无法验证子智能体会话归属，父会话可能已不在运行'
+  if (code === 'subagent/attachment-invalid') return '子智能体不支持该附件或当前模型不支持图片'
+  if (code === 'gateway/cancelled') return '发送已取消'
+  return errorMessage(error)
 }
 
 function artifactId(sessionId, processPath, contentHash) {
@@ -151,6 +198,7 @@ export class Bridge {
         lastSyncAt: runtime?.lastSyncAt || null,
         lastError: runtime?.lastError || null,
         sessionCount: runtime?.lastIndexSessionCount || 0,
+        subagentCount: runtime?.lastIndexSubagentCount || 0,
         pending: this.pending.size,
       }
       fs.writeFileSync(path.join(dataDir(), 'status.json'), JSON.stringify(payload, null, 2) + '\n', { mode: 0o600 })
@@ -233,11 +281,15 @@ export class Bridge {
       indexHash: null,
       indexEtag: null,
       lastIndexSessionCount: 0,
+      lastIndexSubagentCount: 0,
       publishing: false,
       publishAgain: false,
       polling: false,
       bootstrapAt: 0,
       lastBootstrapEtag: null,
+      subagentIds: new Set(),
+      subagentsLoaded: false,
+      requestedSessions: new Set(),
     }
     this.current = runtime
     if (!runtime.configured) {
@@ -1122,9 +1174,12 @@ export class Bridge {
   async sessionPayload(runtime, summary) {
     const sessionId = summary.sessionId
     const live = this.ctx.sessions.get(sessionId)
-    let projectionValues = {}
+    const summaryValues = summary.projections?.values && typeof summary.projections.values === 'object'
+      ? summary.projections.values
+      : {}
+    let projectionValues = { ...summaryValues }
     if (live) {
-      try { projectionValues = this.liveProjectionValues(live) } catch { projectionValues = {} }
+      try { projectionValues = { ...projectionValues, ...this.liveProjectionValues(live) } } catch { /* keep summary hints */ }
     }
     const queue = this.queueFromInbox(projectionValues.inbox)
     const projectedTokenUsage = normalizeTokenUsage(projectionValues.tokenUsage)
@@ -1143,6 +1198,8 @@ export class Bridge {
     const events = await this.readEvents(runtime, sessionId)
     const timeline = buildTimeline(events)
     const meta = summarizeEvents(events)
+    const subagentCatalog = subagentCatalogFromEvents(events)
+    const subagentIdentity = subagentIdentityFromEvents(events)
     const tokenUsage = projectedTokenUsage || meta.tokenUsage || null
     const activeTools = activeToolCallsFromEvents(events)
     const title = (typeof projectionValues.title === 'string' && projectionValues.title)
@@ -1221,9 +1278,21 @@ export class Bridge {
       queue,
       activeTools,
       lastSeq: timeline.lastSeq,
+      lastActivityAt: Math.max(meta.lastActivityAt || 0, summary.updatedAt || 0),
+      subagentCatalog,
+      subagentIdentity,
     }
     runtime.sessionCache.set(sessionId, entry)
     return entry
+  }
+
+  liveStateFor(runtime, summary, entry) {
+    if (!summary?.running) return null
+    const activeTools = entry?.activeTools || []
+    const stream = this.liveStreams.get(summary.sessionId)
+    if (activeTools.length > 0) return { phase: 'tool', tools: activeTools.map(tool => ({ name: tool.name })) }
+    if (stream && stream.phase) return { phase: stream.phase, ...(stream.toolName ? { toolName: stream.toolName } : {}) }
+    return { phase: 'processing' }
   }
 
   async publish(runtime) {
@@ -1239,12 +1308,58 @@ export class Bridge {
       const workspaceState = this.readWorkspaceState()
       const archivedSessionIds = new Set(workspaceState.archivedSessionIds)
       const listed = await this.ctx.sessionController.list({}, runtime.abort.signal)
-      const summaries = (listed?.items || [])
+      const allSummaries = Array.isArray(listed?.items) ? listed.items : []
+      const summaries = allSummaries
         .filter(summary => summary.origin !== 'subagent')
         .filter(summary => !summary.blank || summary.running)
         .filter(summary => !archivedSessionIds.has(String(summary.sessionId)))
         .sort((left, right) => (right.updatedAt || 0) - (left.updatedAt || 0))
         .slice(0, MAX_SESSIONS)
+      runtime.subagentIds = new Set(
+        allSummaries
+          .filter(summary => summary.origin === 'subagent')
+          .map(summary => String(summary.sessionId)),
+      )
+      runtime.subagentsLoaded = true
+
+      // Parent catalogs are durable facts in the parent log; projections are
+      // available for both live and cold Sessions, and the event log fills any
+      // missing historical cache entries once the parent payload is read.
+      const catalogByParent = new Map()
+      const addCatalogEntries = (parentId, entries) => {
+        if (!parentId || !Array.isArray(entries) || entries.length === 0) return false
+        const current = catalogByParent.get(parentId) || []
+        const byId = new Map(current.map(entry => [entry.id, entry]))
+        let changed = false
+        for (const raw of entries) {
+          if (!raw || typeof raw !== 'object') continue
+          const id = limitedText(
+            typeof raw.id === 'string' ? raw.id : (typeof raw.childId === 'string' ? raw.childId : ''),
+            200,
+          )
+          if (!id) continue
+          const mode = normalizeSubagentMode(raw.mode)
+          const createdAt = Number.isFinite(raw.createdAt)
+            ? raw.createdAt
+            : (Number.isFinite(raw.childCreatedAt) ? raw.childCreatedAt : 0)
+          const label = limitedText(raw.label, 500)
+          const name = limitedText(raw.name, 120)
+          byId.set(id, {
+            ...(byId.get(id) || {}),
+            id,
+            createdAt,
+            mode,
+            ...(label ? { label } : {}),
+            ...(name ? { name } : {}),
+          })
+          changed = true
+        }
+        if (changed) catalogByParent.set(parentId, [...byId.values()])
+        return changed
+      }
+      for (const summary of allSummaries) {
+        addCatalogEntries(String(summary.sessionId), summary.projections?.values?.subagentCatalog)
+      }
 
       const indexSessions = []
       let sessionFailure = null
@@ -1260,23 +1375,14 @@ export class Bridge {
           if (!cached) continue
           entry = cached
         }
+        addCatalogEntries(String(summary.sessionId), entry.subagentCatalog)
         const pending = this.pendingView(summary.sessionId)
-        let live = null
-        if (summary.running) {
-          const activeTools = entry.activeTools || []
-          const stream = this.liveStreams.get(summary.sessionId)
-          if (activeTools.length > 0) {
-            live = { phase: 'tool', tools: activeTools.map(tool => ({ name: tool.name })) }
-          } else if (stream && stream.phase) {
-            live = { phase: stream.phase, ...(stream.toolName ? { toolName: stream.toolName } : {}) }
-          } else {
-            live = { phase: 'processing' }
-          }
-        }
+        const live = this.liveStateFor(runtime, summary, entry)
         indexSessions.push({
           id: summary.sessionId,
           title: entry.title,
           updatedAt: summary.updatedAt,
+          lastActivityAt: Math.max(summary.updatedAt || 0, entry.lastActivityAt || 0),
           running: summary.running === true,
           agentAvailable: summary.agentAvailable === true,
           blank: summary.blank === true,
@@ -1294,10 +1400,165 @@ export class Bridge {
           itemCount: entry.items?.length ?? 0,
         })
       }
+      // Phone default ordering is newest conversation activity first, not only
+      // the latest human prompt time carried by summary.updatedAt.
+      indexSessions.sort((left, right) => (right.lastActivityAt || 0) - (left.lastActivityAt || 0))
 
+      const summaryById = new Map(allSummaries.map(summary => [String(summary.sessionId), summary]))
+      const childrenByParent = new Map()
+      for (const summary of allSummaries) {
+        if (summary.origin !== 'subagent') continue
+        const parentId = typeof summary.parentSessionId === 'string' ? summary.parentSessionId : ''
+        if (!parentId) continue
+        const children = childrenByParent.get(parentId) || []
+        children.push(summary)
+        childrenByParent.set(parentId, children)
+      }
+      const directDescriptors = (parentId) => {
+        const byId = new Map()
+        for (const raw of catalogByParent.get(parentId) || []) {
+          byId.set(raw.id, { ...raw, summary: summaryById.get(raw.id) })
+        }
+        for (const summary of childrenByParent.get(parentId) || []) {
+          const id = String(summary.sessionId)
+          const existing = byId.get(id) || { id, createdAt: 0, mode: 'unknown' }
+          const identity = normalizeSubagentIdentity(summary.projections?.values?.subagent)
+          const mode = existing.mode !== 'unknown' ? existing.mode : (identity?.mode || 'unknown')
+          const label = existing.label || identity?.label
+          byId.set(id, {
+            ...existing,
+            id,
+            mode,
+            ...(label ? { label } : {}),
+            summary,
+          })
+        }
+        return [...byId.values()]
+      }
+      const childSort = (left, right) => {
+        const leftRunning = left.summary?.running === true ? 1 : 0
+        const rightRunning = right.summary?.running === true ? 1 : 0
+        if (leftRunning !== rightRunning) return rightRunning - leftRunning
+        const leftUpdated = left.summary?.updatedAt || left.createdAt || 0
+        const rightUpdated = right.summary?.updatedAt || right.createdAt || 0
+        if (leftUpdated !== rightUpdated) return rightUpdated - leftUpdated
+        return (right.createdAt || 0) - (left.createdAt || 0)
+      }
+
+      const selectedSubagents = []
+      const selectedIds = new Set()
+      const perRootCounts = new Map()
+      const pendingParents = summaries.map(summary => ({
+        parentId: String(summary.sessionId),
+        rootId: String(summary.sessionId),
+      }))
+      let subagentTotal = 0
+      let changed = true
+      while (changed && subagentTotal < MAX_SUBAGENTS) {
+        changed = false
+        for (let index = 0; index < pendingParents.length && subagentTotal < MAX_SUBAGENTS; index += 1) {
+          const { parentId, rootId } = pendingParents[index]
+          if ((perRootCounts.get(rootId) || 0) >= MAX_SUBAGENTS_PER_ROOT) continue
+          for (const descriptor of directDescriptors(parentId).sort(childSort)) {
+            if (subagentTotal >= MAX_SUBAGENTS) break
+            if ((perRootCounts.get(rootId) || 0) >= MAX_SUBAGENTS_PER_ROOT) break
+            if (selectedIds.has(descriptor.id)) continue
+            selectedIds.add(descriptor.id)
+            selectedSubagents.push({
+              ...descriptor,
+              parentSessionId: parentId,
+              rootSessionId: rootId,
+              loaded: false,
+              payloadEntry: null,
+            })
+            perRootCounts.set(rootId, (perRootCounts.get(rootId) || 0) + 1)
+            subagentTotal += 1
+            changed = true
+            if (descriptor.summary) pendingParents.push({ parentId: descriptor.id, rootId })
+          }
+        }
+        if (!changed) break
+        for (const item of selectedSubagents) {
+          if (item.loaded) continue
+          item.loaded = true
+          if (!item.summary) continue
+          // Child conversation bodies are requested lazily when the phone
+          // opens a child; the index carries only bounded metadata until then.
+          if (!(runtime.requestedSessions?.has?.(item.id) || runtime.sessionCache.has(item.id))) continue
+          try {
+            item.payloadEntry = await this.sessionPayload(runtime, item.summary)
+            if (item.payloadEntry?.subagentCatalog) {
+              if (addCatalogEntries(item.id, item.payloadEntry.subagentCatalog)) changed = true
+            }
+          } catch (error) {
+            this.logWarn(`[dsh-oss-mobile] subagent ${item.id} sync failed:`, errorMessage(error))
+            const cached = runtime.sessionCache.get(item.id)
+            if (cached) item.payloadEntry = cached
+          }
+        }
+      }
+
+      const subagents = selectedSubagents.map(item => {
+        const summary = item.summary
+        const payloadEntry = item.payloadEntry || null
+        const childValues = summary?.projections?.values || {}
+        const identity = normalizeSubagentIdentity(payloadEntry?.subagentIdentity)
+          || normalizeSubagentIdentity(childValues.subagent)
+        const mode = normalizeSubagentMode(item.mode !== 'unknown' ? item.mode : identity?.mode)
+        const label = limitedText(item.label || identity?.label || '', 500)
+        const name = limitedText(item.name || '', 120)
+        const external = mode === 'external'
+        const timing = subagentTimingView(childValues.subagentTiming)
+        const live = summary ? this.liveStateFor(runtime, summary, payloadEntry) : null
+        const summaryTitle = typeof childValues.title === 'string' && childValues.title ? childValues.title : ''
+        const title = payloadEntry?.title || summaryTitle || label || name || '子智能体'
+        const tokenUsage = payloadEntry?.tokenUsage || normalizeTokenUsage(childValues.tokenUsage) || null
+        const queue = payloadEntry?.queue || this.queueFromInbox(childValues.inbox)
+        return {
+          id: item.id,
+          origin: 'subagent',
+          parentSessionId: item.parentSessionId,
+          rootSessionId: item.rootSessionId,
+          mode,
+          ...(label ? { label } : {}),
+          ...(name ? { name } : {}),
+          createdAt: item.createdAt || summary?.updatedAt || 0,
+          updatedAt: summary?.updatedAt || item.createdAt || 0,
+          lastActivityAt: Math.max(summary?.updatedAt || 0, payloadEntry?.lastActivityAt || 0, item.createdAt || 0),
+          running: summary?.running === true,
+          agentAvailable: summary?.agentAvailable === true,
+          external,
+          openable: !external && Boolean(summary),
+          promptable: !external && Boolean(summary) && mode === 'continuable',
+          title,
+          ...(timing ? { timing } : {}),
+          ...(live ? { live } : {}),
+          ...(tokenUsage ? { tokenUsage } : {}),
+          ...(queue.length > 0 ? { queue } : {}),
+          ...(payloadEntry ? {
+            ...(payloadEntry.model ? { model: payloadEntry.model } : {}),
+            ...(payloadEntry.permission ? { permission: payloadEntry.permission } : {}),
+            ...(payloadEntry.goal ? { goal: payloadEntry.goal } : {}),
+            ...(payloadEntry.context ? { context: payloadEntry.context } : {}),
+            ...(payloadEntry.artifacts ? { artifacts: payloadEntry.artifacts } : {}),
+            ...(payloadEntry.sessionEtag ? { sessionEtag: payloadEntry.sessionEtag } : {}),
+            lastSeq: payloadEntry.lastSeq,
+            itemCount: payloadEntry.items?.length ?? 0,
+          } : { itemCount: 0 }),
+        }
+      })
+
+      const titleById = new Map()
+      for (const session of indexSessions) {
+        if (session.title) titleById.set(session.id, session.title)
+      }
+      for (const child of subagents) {
+        const title = child.label || child.name || child.title
+        if (title) titleById.set(child.id, title)
+      }
       const pendingAll = this.pendingView().map(entry => {
-        const known = indexSessions.find(session => session.id === entry.sessionId)
-        return known?.title ? { ...entry, sessionTitle: known.title } : entry
+        const title = titleById.get(entry.sessionId)
+        return title ? { ...entry, sessionTitle: title } : entry
       })
 
       const content = {
@@ -1308,6 +1569,7 @@ export class Bridge {
         },
         catalogs,
         sessions: indexSessions,
+        subagents,
         pending: pendingAll,
         ...(workspaceState.available ? {
           workspaces: workspaceState.workspaces,
@@ -1328,6 +1590,7 @@ export class Bridge {
         runtime.indexHash = contentHash
         runtime.indexEtag = result.etag || null
         runtime.lastIndexSessionCount = indexSessions.length
+        runtime.lastIndexSubagentCount = subagents.length
       }
       runtime.lastSyncAt = Date.now()
       runtime.lastError = sessionFailure
@@ -1426,6 +1689,83 @@ export class Bridge {
     return result.agent
   }
 
+  sessionHeader(sessionId) {
+    const live = this.ctx.sessions?.get?.(sessionId)
+    return live?.header && typeof live.header === 'object' ? live.header : null
+  }
+
+  async readSessionHeader(sessionId) {
+    const live = this.sessionHeader(sessionId)
+    if (live) return live
+    try {
+      const snapshot = await this.ctx.sessionQuery?.readSession?.(sessionId)
+      if (snapshot?.session && typeof snapshot.session === 'object') return snapshot.session
+    } catch { /* caller decides whether the missing header matters */ }
+    return null
+  }
+
+  async isSubagentSession(sessionId) {
+    const id = String(sessionId)
+    const runtime = this.current
+    if (runtime?.subagentIds?.has?.(id)) return true
+    const live = this.sessionHeader(sessionId)
+    if (live) return live.origin === 'subagent'
+    // Once a list has been published, every addressable child from that list
+    // is in subagentIds; avoiding a full cold log read for ordinary sessions.
+    if (runtime?.subagentsLoaded) return false
+    const header = await this.readSessionHeader(sessionId)
+    return header?.origin === 'subagent'
+  }
+
+  subagentsService() {
+    if (typeof this.ctx.get === 'function') {
+      const service = this.ctx.get('subagents')
+      if (service) return service
+    }
+    return this.ctx.subagents
+  }
+
+  async resolveSubagentRoot(sessionId) {
+    let current = sessionId
+    const seen = new Set()
+    while (current && !seen.has(current)) {
+      seen.add(current)
+      const header = await this.readSessionHeader(current)
+      if (!header) throw new Error('无法读取子智能体会话信息')
+      if (header.origin !== 'subagent') return current
+      if (typeof header.parentSession !== 'string' || !header.parentSession) return current
+      current = header.parentSession
+    }
+    throw new Error('子智能体会话归属无效')
+  }
+
+  async sendSubagentPrompt(runtime, sessionId, text, command) {
+    const subagents = this.subagentsService()
+    if (!subagents || typeof subagents.prompt !== 'function') {
+      throw new Error('当前 DSH 未启用子智能体服务')
+    }
+    // Continuable children retain a durable root owner; the live root is the
+    // agent through which the child is resumed and woken.
+    const rootId = await this.resolveSubagentRoot(sessionId)
+    if (rootId) await this.resolveAgent(rootId)
+    const requestId = typeof command.requestId === 'string' && command.requestId.length > 0
+      ? command.requestId
+      : randomId(12)
+    try {
+      await subagents.prompt({
+        requestId,
+        childSessionId: sessionId,
+        delivery: command.mode === 'steer' ? 'steer' : 'queue',
+        content: [{ type: 'text', text }],
+        ...(typeof command.timeZone === 'string' && command.timeZone ? { clientTimeZone: command.timeZone } : {}),
+      }, runtime.abort.signal)
+    } catch (error) {
+      throw new Error(subagentErrorText(error))
+    }
+    this.schedulePublish(runtime, 50)
+    return { ok: true, sessionId, text: '已发送', requestId }
+  }
+
   async executeCommand(runtime, command) {
     let sessionId = typeof command.sessionId === 'string' ? command.sessionId : undefined
     try {
@@ -1433,11 +1773,44 @@ export class Bridge {
         case 'send': {
           if (!sessionId) {
             // A message without a Session starts a new conversation in the
-            // default working directory; the result carries the new id.
+            // selected workspace (or the default working directory); the
+            // result carries the new id.
+            const workspaceId = typeof command.workspaceId === 'string' && command.workspaceId
+              ? command.workspaceId
+              : ''
             const cwd = this.ctx.workingDirectory?.defaultDirectory
-            const created = await this.ctx.sessionController.create(cwd ? { cwd } : {})
+            const created = await this.ctx.sessionController.create(
+              workspaceId ? { workspaceId } : (cwd ? { cwd } : {}),
+            )
             if (!created?.sessionId) throw new Error('无法创建新会话')
             sessionId = created.sessionId
+            const hasModel = command.modelProvider !== undefined || command.modelId !== undefined
+            if (hasModel) {
+              if (typeof command.modelProvider !== 'string' || !command.modelProvider
+                || typeof command.modelId !== 'string' || !command.modelId) {
+                throw new Error('新会话模型参数无效')
+              }
+              try {
+                await this.ctx.sessionController.selectModel({
+                  sessionId,
+                  provider: command.modelProvider,
+                  model: command.modelId,
+                  ...(typeof command.reasoningEffort === 'string' && command.reasoningEffort
+                    ? { reasoningEffort: command.reasoningEffort }
+                    : {}),
+                })
+              } catch (error) {
+                throw new Error(`设置新会话模型失败：${errorMessage(error)}`)
+              }
+            }
+          }
+          if (await this.isSubagentSession(sessionId)) {
+            if (Array.isArray(command.uploads) && command.uploads.length > 0) {
+              throw new Error('子智能体仅支持文本消息')
+            }
+            const text = typeof command.text === 'string' ? command.text : ''
+            if (!text.trim()) throw new Error('消息不能为空')
+            return await this.sendSubagentPrompt(runtime, sessionId, text, command)
           }
           const agent = await this.resolveAgent(sessionId)
           const text = typeof command.text === 'string' ? command.text : ''
@@ -1516,6 +1889,9 @@ export class Bridge {
         case 'steerQueued': {
           if (!sessionId) throw new Error('缺少 sessionId')
           if (typeof command.itemId !== 'string' || !command.itemId) throw new Error('缺少排队消息 ID')
+          if (await this.isSubagentSession(sessionId)) {
+            throw new Error('子智能体不支持将已排队消息立即插入当前回合')
+          }
           await this.resolveAgent(sessionId)
           await this.ctx.sessionController.updateQueue({
             sessionId,
@@ -1527,6 +1903,9 @@ export class Bridge {
         }
         case 'selectModel': {
           if (!sessionId) throw new Error('缺少 sessionId')
+          if (await this.isSubagentSession(sessionId)) {
+            throw new Error('子智能体会话暂不支持在此切换模型')
+          }
           if (typeof command.provider !== 'string' || typeof command.model !== 'string' || !command.provider || !command.model) {
             throw new Error('模型参数无效')
           }
@@ -1546,6 +1925,9 @@ export class Bridge {
         }
         case 'setPermission': {
           if (!sessionId) throw new Error('缺少 sessionId')
+          if (await this.isSubagentSession(sessionId)) {
+            throw new Error('子智能体继承父会话权限，不能单独切换权限模式')
+          }
           if (typeof command.preset !== 'string' || !command.preset) throw new Error('权限模式参数无效')
           await this.resolveAgent(sessionId)
           const result = this.ctx.permissionPresets.setPreset({ sessionId, preset: command.preset })
@@ -1553,8 +1935,34 @@ export class Bridge {
         }
         case 'cancel': {
           if (!sessionId) throw new Error('缺少 sessionId')
+          if (await this.isSubagentSession(sessionId)) {
+            const subagents = this.subagentsService()
+            if (!subagents || typeof subagents.interruptByUser !== 'function') {
+              throw new Error('当前 DSH 未启用子智能体服务')
+            }
+            try {
+              await subagents.interruptByUser(sessionId)
+            } catch (error) {
+              throw new Error(`停止子智能体失败：${errorMessage(error)}`)
+            }
+            return { ok: true, sessionId, text: '已请求停止子智能体' }
+          }
           this.ctx.sessionController.cancel({ sessionId })
           return { ok: true, sessionId, text: '已请求停止当前回合' }
+        }
+        case 'requestSession': {
+          if (!sessionId) throw new Error('缺少 sessionId')
+          if (!(await this.isSubagentSession(sessionId))) {
+            throw new Error('只能按需请求子智能体会话')
+          }
+          if (!(runtime.requestedSessions instanceof Set)) runtime.requestedSessions = new Set()
+          if (!runtime.requestedSessions.has(sessionId) && runtime.requestedSessions.size >= MAX_SUBAGENTS) {
+            const oldest = runtime.requestedSessions.values().next().value
+            if (oldest !== undefined) runtime.requestedSessions.delete(oldest)
+          }
+          runtime.requestedSessions.add(sessionId)
+          this.schedulePublish(runtime, 0)
+          return { ok: true, sessionId, text: '已请求加载子会话' }
         }
         case 'refresh': {
           this.schedulePublish(runtime, 0)

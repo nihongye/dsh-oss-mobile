@@ -67,7 +67,7 @@ On first launch:
 2. In the Android app, paste the pairing link or select the QR image (the app opens the Android file picker; the phone's system camera can be used to take a QR photo).
 3. Select the computer and use the app. The app connects directly to OSS and does not require the computer to serve a web page.
 
-The phone can browse sessions grouped by DSH Workspaces, see cumulative token usage/cache-hit statistics and live phase, follow the event-ordered timeline including Assistant narration between tool calls, model retries, terminal errors and tool failures, see approval history, answer approvals/questions from any session, change model/permission mode from the composer, upload files, use `/` commands, view queued messages, and preview/download artifacts with zoom.
+The phone opens on sessions sorted by the latest conversation activity (pinned sessions first), with a switch to non-recent sorting grouped by DSH Workspaces. It shows cumulative token usage/cache-hit statistics and live phase; supports subagents (a per-session list with status/timing, parent-session settled/relay notices, read-only one-shot/external entries, on-demand child timeline loading, and follow-up prompts or Stop for continuable children); follows the event-ordered timeline including Assistant narration between tool calls, model retries, terminal errors and tool failures; shows approval history; answers approvals/questions from any session; changes model/permission mode from the composer; uploads files and uses `/` commands; creates a new session with a selected existing Workspace and model; views queued messages; and previews/downloads artifacts with zoom.
 
 ### Build the Android app from source
 
@@ -91,7 +91,7 @@ The full threat model, cryptographic design, credential lifecycle, residual risk
 - Multi-computer deployments should use one `--pc-name` profile per computer (independent RAM user, role, policies, AccessKey and prefix), so an AccessKey can be revoked without affecting the others; the Host includes the profile name in the AssumeRole session name for audit logs. The legacy mode shares one AccessKey across computers and is intended only for a single deployment.
 - The pairing link contains the AES-256-GCM key for all devices; treat it as a secret.
 - Only the per-device `bootstrap.json` object is public-read; the bucket remains private.
-- Tool arguments, tool result contents and raw reasoning text are not uploaded to the phone. Process cards contain aggregates plus tool failure codes/reasons (not tool result contents), and approval records carry the user-facing tool name and reason.
+- Tool arguments, tool result contents and raw reasoning text are not uploaded to the phone. Process cards contain aggregates plus tool failure codes/reasons (not tool result contents), and approval records carry the user-facing tool name and reason. Subagent catalog metadata, parent-session settled/relay notifications and child timelines follow the same rules; a child conversation body is uploaded only after the phone opens it.
 
 ## Tests
 
@@ -100,7 +100,7 @@ cd dsh-oss-mobile
 npm test
 ```
 
-The suite covers crypto envelope/AAD binding, timeline privacy/order, credential parsing/import, approval/question races (including no-desktop-answerer fallback to the phone), error/retry/approval projections, queue extraction and steering, live phase tracking, cumulative token usage, workspace grouping, command paths, and settings-client synchronization.
+The suite covers crypto envelope/AAD binding, timeline privacy/order, subagent notices and catalog extraction, lazy subagent publication and continuation/stop routing, new-session Workspace/model selection, credential parsing/import, approval/question races (including no-desktop-answerer fallback to the phone), error/retry/approval projections, queue extraction and steering, live phase tracking, cumulative token usage, workspace grouping, command paths, and settings-client synchronization.
 
 ## License
 

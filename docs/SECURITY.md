@@ -2,7 +2,7 @@
 
 English | [中文](SECURITY.zh.md)
 
-This document describes the security design and threat model of DSH OSS Mobile. It covers the current implementation (plugin 0.2.2 / Android app 1.10). It is a design document, not a formal third-party audit. For the operating model and data flow see [ARCHITECTURE.md](ARCHITECTURE.md); for test results see [VERIFICATION.md](../VERIFICATION.md).
+This document describes the security design and threat model of DSH OSS Mobile. It covers the current implementation (plugin 0.3.0 / Android app 1.11). It is a design document, not a formal third-party audit. For the operating model and data flow see [ARCHITECTURE.md](ARCHITECTURE.md); for test results see [VERIFICATION.md](../VERIFICATION.md).
 
 ## 1. Scope and assumptions
 
@@ -138,6 +138,7 @@ Object layout for one device:
 - The config route is not a general credential exfiltration API: it returns status/form metadata with only an AccessKey prefix, never the secret. The settings UI displays the transferred `pcName` profile.
 - Rotating the pairing key from Settings invalidates all paired phones. The Host should be kept on a trusted machine and DSH's own authentication/permissions should be protected.
 - The Host publishes pending approvals/questions both per session and in a top-level index list so hidden/archived/subagent requests remain visible. Phone answers are raced against the local DSH answerer; duplicate answers are rejected. A local chain without an answerer leaves the request available to the phone.
+- Subagent controls are validated on the Host rather than trusted from the phone: `send`/`cancel` detect a child from its Session header, route through DSH's `subagents` service, restore the live root for continuations, and refuse child attachments, model/permission changes and queue steering. `requestSession` only marks known subagent sessions for on-demand payload upload.
 
 ## 9. Android app security
 
@@ -157,6 +158,7 @@ Uploaded to OSS (encrypted unless noted):
 - Resolved approval records: tool name, user-facing reason and outcome.
 - Model retry cards and terminal turn-error messages/codes; provider AUTH diagnostics are redacted.
 - Presented artifacts, file uploads, commands, approvals/questions and their answers.
+- Subagent catalog metadata (parent/root linkage, mode, label/name, creation/update time, status, timing and token usage), parent-session settled/relay notices, and child session timelines only for children the phone opens.
 
 Not uploaded:
 

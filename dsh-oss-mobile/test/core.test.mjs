@@ -2,7 +2,10 @@ process.env.DSH_HOME = '/tmp/dsh-oss-mobile-test-home'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { encryptJson, decryptJson, encryptBinary, decryptBinary, randomBytes } from '../lib/crypto.js'
-import { buildTimeline, tokenUsageFromEvents, summarizeEvents } from '../lib/timeline.js'
+import {
+  buildTimeline, subagentCatalogFromEvents, subagentIdentityFromEvents,
+  summarizeEvents, tokenUsageFromEvents,
+} from '../lib/timeline.js'
 import { normalizePcName, parseCredentialFile, parseCredentialText, resolveSettings, roleSessionNameFor } from '../lib/credential.js'
 import { Bridge } from '../lib/bridge.js'
 
@@ -75,6 +78,93 @@ test('assistant narration accompanying tool calls is preserved but tool args and
   const serialized = JSON.stringify(timeline)
   assert.equal(serialized.includes('private reasoning'), false)
   assert.equal(serialized.includes('secret'), false)
+})
+
+test('timeline renders subagent settled and relay notices without losing attribution', () => {
+  const timeline = buildTimeline([
+    {
+      seq: 1, type: 'user/message', time: 100, data: {
+        source: {
+          kind: 'subagent-settled', form: 'notice',
+          summary: 'Background subagent agent-1 finished and will do no further work.',
+          stopReason: 'completed', senderSessionId: 'child-1',
+        },
+        content: [
+          { type: 'text', text: 'Background subagent agent-1 finished and will do no further work.' },
+          { type: 'text', text: 'Its closing message:' },
+          { type: 'text', text: 'final child output' },
+        ],
+      },
+    },
+    {
+      seq: 2, type: 'user/message', time: 110, data: {
+        source: { kind: 'agent-message', form: 'relay', senderSessionId: 'child-1' },
+        content: [
+          { type: 'text', text: 'Agent agent-1 sent a message: ' },
+          { type: 'text', text: 'hello parent' },
+        ],
+      },
+    },
+    {
+      seq: 3, type: 'user/message', time: 120, data: {
+        source: { kind: 'subagent-settled', form: 'notice', stopReason: 'future-reason', senderSessionId: 'child-2' },
+        content: [],
+      },
+    },
+  ])
+  assert.deepEqual(timeline.items.map(item => item.type), ['subagent', 'subagent', 'subagent'])
+  const settled = timeline.items[0]
+  assert.equal(settled.kind, 'settled')
+  assert.equal(settled.stopReason, 'completed')
+  assert.equal(settled.senderSessionId, 'child-1')
+  assert.equal(settled.summary, 'Background subagent agent-1 finished and will do no further work.')
+  assert.equal(settled.text, 'Its closing message:\nfinal child output')
+  const relay = timeline.items[1]
+  assert.equal(relay.kind, 'message')
+  assert.equal(relay.senderSessionId, 'child-1')
+  assert.match(relay.text, /hello parent/)
+  assert.equal(timeline.items[2].stopReason, 'unknown')
+})
+
+test('subagent catalog and descriptor extraction keep only safe discovery fields', () => {
+  const catalog = subagentCatalogFromEvents([
+    { seq: 1, type: 'subagent/catalog', time: 1, data: {
+      version: 3, childId: 'c1', childCreatedAt: 100, mode: 'continuable', label: 'Explore the repo', name: 'agent-1',
+    } },
+    { seq: 2, type: 'subagent/catalog', time: 2, data: {
+      version: 3, childId: 'c2', childCreatedAt: 200, mode: 'external', label: 'External task', name: 'ext',
+    } },
+    { seq: 3, type: 'subagent/catalog', time: 3, data: {
+      version: 3, childId: 'c1', childCreatedAt: 100, mode: 'continuable', label: 'Updated label', name: 'agent-1',
+    } },
+    { seq: 4, type: 'subagent/catalog', time: 4, data: {
+      version: 1, childId: 'c3', childCreatedAt: 300, mode: 'weird',
+    } },
+  ])
+  assert.deepEqual(catalog, [
+    { id: 'c1', createdAt: 100, mode: 'continuable', label: 'Updated label', name: 'agent-1' },
+    { id: 'c2', createdAt: 200, mode: 'external', label: 'External task', name: 'ext' },
+    { id: 'c3', createdAt: 300, mode: 'unknown' },
+  ])
+  const identity = subagentIdentityFromEvents([
+    { seq: 1, type: 'subagent/descriptor', time: 1, data: { version: 3, mode: 'one-shot', provider: 'p', label: 'old' } },
+    { seq: 2, type: 'subagent/descriptor', time: 2, data: { version: 3, mode: 'continuable', provider: 'p', label: 'new' } },
+  ])
+  assert.deepEqual(identity, { mode: 'continuable', label: 'new' })
+  const cleared = subagentIdentityFromEvents([
+    { seq: 1, type: 'subagent/descriptor', time: 1, data: { version: 3, mode: 'continuable', provider: 'p', label: 'new' } },
+    { seq: 2, type: 'subagent/descriptor', time: 2, data: { version: 3, mode: 'bad', provider: 'p' } },
+  ])
+  assert.equal(cleared, null)
+})
+
+test('summarizeEvents reports the latest event activity time', () => {
+  const summary = summarizeEvents([
+    { seq: 1, type: 'user/message', time: 100, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] } },
+    { seq: 2, type: 'assistant/message', time: 250, data: { message: { content: [{ type: 'text', text: 'done' }] } } },
+    { seq: 3, type: 'turn/end', time: 200, data: { reason: { kind: 'completed' } } },
+  ])
+  assert.equal(summary.lastActivityAt, 250)
 })
 
 test('credential file parser reads the text deployment format', async () => {

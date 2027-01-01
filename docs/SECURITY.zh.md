@@ -2,7 +2,7 @@
 
 [English](SECURITY.md) | 中文
 
-本文说明 DSH OSS Mobile 的安全设计与威胁模型，覆盖当前实现（插件 0.2.2 / Android App 1.10）。它是设计文档，不是正式的第三方安全审计。运行模型和数据流见 [ARCHITECTURE.zh.md](ARCHITECTURE.zh.md)；测试结果见 [VERIFICATION.zh.md](../VERIFICATION.zh.md)。
+本文说明 DSH OSS Mobile 的安全设计与威胁模型，覆盖当前实现（插件 0.3.0 / Android App 1.11）。它是设计文档，不是正式的第三方安全审计。运行模型和数据流见 [ARCHITECTURE.zh.md](ARCHITECTURE.zh.md)；测试结果见 [VERIFICATION.zh.md](../VERIFICATION.zh.md)。
 
 ## 1. 范围与假设
 
@@ -138,6 +138,7 @@ Host 只使用 AccessKey 调用 `sts:AssumeRole`；AccessKey 不会发送给手�
 - 配置路由不是通用的凭据导出 API：状态/表单只返回 AccessKey 前缀，不含 Secret。设置页会显示导入的 `pcName` 配置。
 - 在设置页轮换配对密钥会使所有已配对手机失效。Host 应运行在可信电脑上，并保护 DSH 自身的认证和权限。
 - Host 将待处理审批/问答同时发布到所属会话和顶层 index 列表，因此隐藏/归档/subagent 会话中的请求在手机上仍可见。手机回答与本地 DSH 回答者竞争；重复回答被拒绝。本地链没有回答者时，请求会保持等待手机回答。
+- 子智能体控制由 Host 校验，而不是信任手机参数：`send`/`cancel` 根据 Session header 识别子会话，通过 DSH 的 `subagents` 服务路由，续接时恢复存活的根会话，并拒绝子会话附件、模型/权限切换和队列转向。`requestSession` 只会把已知子智能体会话标记为按需上传正文。
 
 ## 9. Android App 安全
 
@@ -157,6 +158,7 @@ Host 只使用 AccessKey 调用 `sts:AssumeRole`；AccessKey 不会发送给手�
 - 已处理的审批记录：工具名称、面向用户的原因和结果。
 - 模型重试卡片和终止回合错误消息/代码；提供方 AUTH 诊断会被脱敏。
 - 通过 `present` 展示的产物、文件上传、命令、审批/问答及其回答。
+- 子智能体目录元数据（父/根关联、模式、标签/名称、创建/更新时间、状态、耗时和 Token 用量）、父会话完成/消息通知，以及仅当手机打开某子会话后才上传的子会话时间线。
 
 不上传到手机/OSS 的内容：
 

@@ -4,6 +4,7 @@ import { hmac as nobleHmac } from './vendor/noble/hashes/hmac.js'
 import { sha1 as nobleSha1 } from './vendor/noble/hashes/legacy.js'
 const API_STORAGE_PAIRINGS = 'dshoss.pairings.v1'
 const API_STORAGE_ACTIVE = 'dshoss.active.v1'
+const API_STORAGE_SORT_MODE = 'dshoss.sortmode.v1'
 const SUBRESOURCES = new Set([
   'acl', 'cors', 'policy', 'uploads', 'location', 'versioning', 'lifecycle', 'website',
   'referer', 'logging', 'tagging', 'encryption', 'requestPayment', 'symlink', 'restore',
@@ -49,9 +50,26 @@ const state = {
   renderDeferred: false,
   contentKey: null,
   collapsedGroups: new Set(),
+  collapsedSubagents: new Set(),
+  sortMode: 'recent',
+  newSessionWorkspaceId: null,
+  newSessionModel: null,
+  sessionStack: [],
+  requestedSessions: new Set(),
   artifactPreview: null,
   sheetKey: null,
   composerPicker: null,
+}
+
+function loadSortMode() {
+  try {
+    const value = localStorage.getItem(API_STORAGE_SORT_MODE)
+    return value === 'grouped' ? 'grouped' : 'recent'
+  } catch { return 'recent' }
+}
+
+function saveSortMode() {
+  try { localStorage.setItem(API_STORAGE_SORT_MODE, state.sortMode) } catch { /* ignore quota */ }
 }
 
 /* ------------------------------------------------------------------ */
@@ -178,6 +196,83 @@ function liveLabel(live) {
 
 function runningLabel(session) {
   return session?.live ? liveLabel(session.live) : '运行中'
+}
+
+function allSessionMetas(index = state.index) {
+  const roots = Array.isArray(index?.sessions) ? index.sessions : []
+  const children = Array.isArray(index?.subagents) ? index.subagents : []
+  return [...roots, ...children]
+}
+
+function findSessionMeta(id, index = state.index) {
+  if (!id || !index) return null
+  return (index.sessions || []).find(session => session.id === id)
+    || (index.subagents || []).find(session => session.id === id)
+    || null
+}
+
+function directSubagents(index, parentId) {
+  return (index?.subagents || []).filter(session => session.parentSessionId === parentId)
+}
+
+function subagentShortId(id) {
+  return String(id || '').replace(/^session-/, '').slice(0, 8)
+}
+
+function subagentDisplayName(subagent) {
+  if (!subagent) return '子智能体'
+  return subagent.label || subagent.name || subagent.title || subagentShortId(subagent.id) || '子智能体'
+}
+
+function subagentModeLabel(mode) {
+  if (mode === 'continuable') return '可继续'
+  if (mode === 'one-shot') return '一次性'
+  if (mode === 'external') return '外部任务'
+  return '未知类型'
+}
+
+function subagentDurationMs(subagent) {
+  const timing = subagent?.timing
+  if (!timing || typeof timing !== 'object') return 0
+  let total = Number(timing.settledMs) || 0
+  if (timing.active && Number.isFinite(timing.active.since)) {
+    const through = Number.isFinite(timing.active.through) ? timing.active.through : timing.active.since
+    const end = subagent.running ? Math.max(Date.now(), through) : through
+    total += Math.max(0, end - timing.active.since)
+  }
+  return total
+}
+
+function subagentStatusLabel(subagent) {
+  if (!subagent) return ''
+  if (subagent.external) return '外部任务'
+  if (subagent.running) return runningLabel(subagent)
+  if (subagent.timing?.lastTurnCompleted === true) return '已完成'
+  if (subagent.timing?.lastTurnCompleted === false) return '已停止'
+  return '空闲'
+}
+
+function sortSessionsRecent(index, sessions) {
+  const pinnedOrder = new Map((index?.pinnedSessionIds || []).map((id, position) => [String(id), position]))
+  return [...sessions].sort((left, right) => {
+    const leftPinned = pinnedOrder.has(left.id)
+    const rightPinned = pinnedOrder.has(right.id)
+    if (leftPinned !== rightPinned) return leftPinned ? -1 : 1
+    if (leftPinned && rightPinned) return (pinnedOrder.get(left.id) ?? 0) - (pinnedOrder.get(right.id) ?? 0)
+    const leftActivity = left.lastActivityAt || left.updatedAt || 0
+    const rightActivity = right.lastActivityAt || right.updatedAt || 0
+    if (leftActivity !== rightActivity) return rightActivity - leftActivity
+    return left.id < right.id ? -1 : 1
+  })
+}
+
+function buildWorkspaceLabels(index) {
+  const labels = new Map()
+  for (const workspace of index?.workspaces || []) {
+    const title = workspace.title || workspace.path || '工作区'
+    for (const id of workspace.sessionIds || []) labels.set(String(id), { title, path: workspace.path || '' })
+  }
+  return labels
 }
 
 function contextText(context) {
@@ -642,6 +737,11 @@ function resetRuntime() {
   state.composerText = ''
   state.composerFiles = []
   state.expanded = new Set()
+  state.collapsedSubagents = new Set()
+  state.sessionStack = []
+  state.requestedSessions = new Set()
+  state.newSessionWorkspaceId = null
+  state.newSessionModel = null
   state.questionDrafts = new Map()
   state.answerBusy = new Set()
   state.error = null
@@ -850,7 +950,9 @@ function handleCommandResults() {
         state.pendingNewSessionId = result.sessionId
         schedulePoll(150)
       }
-      toast(result.ok ? (result.text || '已完成') : `失败：${result.text || result.error || '未知错误'}`, result.ok ? 'ok' : 'bad')
+      if (!(pendingInfo?.type === 'requestSession' && result.ok)) {
+        toast(result.ok ? (result.text || '已完成') : `失败：${result.text || result.error || '未知错误'}`, result.ok ? 'ok' : 'bad')
+      }
     } else {
       // Results from another phone or from before this page load; remember them so they never toast later.
       state.seenResults.add(result.id)
@@ -867,13 +969,14 @@ function handleCommandResults() {
 function reconcileState() {
   if (!state.index) return
   const sessions = state.index.sessions
+  const allSessions = allSessionMetas(state.index)
   const pendingIds = new Set()
   for (const pending of collectPending(state.index)) pendingIds.add(pending.id)
   for (const id of [...state.answerBusy]) {
     if (!pendingIds.has(id)) state.answerBusy.delete(id)
   }
   const queueIds = new Set()
-  for (const session of sessions) {
+  for (const session of allSessions) {
     for (const item of session.queue || []) queueIds.add(item.id)
   }
   for (const id of [...state.queueBusy]) {
@@ -883,12 +986,22 @@ function reconcileState() {
   for (const key of [...state.questionDrafts.keys()]) {
     if (!keepPrefixes.some(prefix => key.startsWith(prefix))) state.questionDrafts.delete(key)
   }
-  if (state.activeSessionId && !sessions.some(session => session.id === state.activeSessionId)) {
+  if (state.activeSessionId && !allSessions.some(session => session.id === state.activeSessionId)) {
     state.activeSessionId = null
     state.view = 'list'
+    state.sessionStack = []
   }
   for (const id of [...state.sessions.keys()]) {
-    if (!sessions.some(session => session.id === id)) state.sessions.delete(id)
+    if (!allSessions.some(session => session.id === id)) state.sessions.delete(id)
+  }
+  for (const id of [...state.requestedSessions]) {
+    const meta = findSessionMeta(id)
+    if (!meta || meta.sessionEtag) state.requestedSessions.delete(id)
+  }
+  if (state.newSessionWorkspaceId && !(state.index.workspaces || []).some(
+    workspace => String(workspace.id) === String(state.newSessionWorkspaceId),
+  )) {
+    state.newSessionWorkspaceId = null
   }
 }
 
@@ -908,15 +1021,18 @@ async function poll() {
       state.activeSessionId = state.pendingNewSessionId
       state.pendingNewSessionId = null
       state.view = 'session'
+      state.sessionStack = []
       state.forceScrollBottom = true
       state.composerText = ''
       state.composerFiles = []
       changed = true
     }
     if (state.view === 'session' && state.activeSessionId && state.index) {
-      const meta = state.index.sessions.find(session => session.id === state.activeSessionId)
+      const meta = findSessionMeta(state.activeSessionId)
       if (meta?.sessionEtag) {
         sessionChanged = await fetchSessionFile(state.activeSessionId, meta.sessionEtag)
+      } else if (meta?.origin === 'subagent' && meta.openable) {
+        void requestSubagentSession(meta.id)
       }
     }
     if (state.connected !== true) { state.connected = true; changed = true }
@@ -1011,7 +1127,12 @@ async function sendMessage() {
   const text = state.composerText
   const files = [...state.composerFiles]
   if (!text.trim() && files.length === 0) return
-  const currentMeta = state.index?.sessions.find(session => session.id === state.activeSessionId)
+  const currentMeta = creating ? null : findSessionMeta(state.activeSessionId)
+  const isSubagent = currentMeta?.origin === 'subagent'
+  if (isSubagent && files.length > 0) {
+    toast('子智能体仅支持文本消息，请先移除附件', 'bad')
+    return
+  }
   const willQueue = !creating && currentMeta?.running === true
   state.sending = true
   render()
@@ -1021,7 +1142,18 @@ async function sendMessage() {
     let timeZone = ''
     try { timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || '' } catch { /* ignore */ }
     await sendCommand('send', {
-      ...(creating ? {} : { sessionId: state.activeSessionId }),
+      ...(creating
+        ? {
+            ...(state.newSessionWorkspaceId ? { workspaceId: state.newSessionWorkspaceId } : {}),
+            ...(state.newSessionModel ? {
+              modelProvider: state.newSessionModel.provider,
+              modelId: state.newSessionModel.model,
+              ...(state.newSessionModel.reasoningEffort
+                ? { reasoningEffort: state.newSessionModel.reasoningEffort }
+                : {}),
+            } : {}),
+          }
+        : { sessionId: state.activeSessionId }),
       text,
       uploads,
       requestId,
@@ -1030,8 +1162,12 @@ async function sendMessage() {
     })
     state.composerText = ''
     state.composerFiles = []
+    if (creating) {
+      state.newSessionWorkspaceId = null
+      state.newSessionModel = null
+    }
     state.forceScrollBottom = true
-    toast(willQueue ? '已发送，已加入排队' : '已发送', 'ok')
+    toast(isSubagent ? '已发送给子智能体' : (willQueue ? '已发送，已加入排队' : '已发送'), 'ok')
   } catch (error) {
     toast(`发送失败：${error.message || error}`, 'bad')
   } finally {
@@ -1056,7 +1192,8 @@ async function steerQueued(sessionId, itemId) {
 async function stopSession(sessionId) {
   try {
     await sendCommand('cancel', { sessionId })
-    toast('已请求停止当前回合', 'ok')
+    const meta = findSessionMeta(sessionId)
+    toast(meta?.origin === 'subagent' ? '已请求停止子智能体' : '已请求停止当前回合', 'ok')
   } catch (error) {
     toast(`停止失败：${error.message || error}`, 'bad')
   }
@@ -1417,19 +1554,79 @@ function openNewSession() {
   state.view = 'new'
   state.activeSessionId = null
   state.pendingNewSessionId = null
+  state.newSessionWorkspaceId = null
+  state.newSessionModel = null
+  state.sessionStack = []
   state.composerText = ''
   state.composerFiles = []
   state.forceFocusComposer = true
   render()
 }
 
-function openSession(id) {
+async function requestSubagentSession(sessionId) {
+  if (!sessionId || state.requestedSessions.has(sessionId)) return
+  const meta = findSessionMeta(sessionId)
+  if (!meta || meta.origin !== 'subagent' || !meta.openable || meta.sessionEtag) return
+  state.requestedSessions.add(sessionId)
+  try {
+    await sendCommand('requestSession', { sessionId })
+  } catch (error) {
+    state.requestedSessions.delete(sessionId)
+    toast(`请求子会话失败：${error.message || error}`, 'bad')
+  }
+}
+
+function showSession(id) {
   state.composerPicker = null
   state.activeSessionId = id
   state.view = 'session'
   state.forceScrollBottom = true
   render()
   schedulePoll(60)
+  const meta = findSessionMeta(id)
+  if (meta?.origin === 'subagent' && meta.openable && !meta.sessionEtag) {
+    void requestSubagentSession(id)
+  }
+}
+
+function openSession(id) {
+  const target = findSessionMeta(id)
+  if (!target) return
+  const currentId = state.activeSessionId
+  if (currentId && currentId !== id) {
+    const currentMeta = findSessionMeta(currentId)
+    if (currentMeta && target.origin === 'subagent') {
+      state.sessionStack = [...state.sessionStack, currentId]
+    } else if (target.origin !== 'subagent') {
+      state.sessionStack = []
+    }
+  } else if (target.origin !== 'subagent') {
+    state.sessionStack = []
+  }
+  if (target.origin === 'subagent' && state.composerFiles.length > 0) {
+    state.composerFiles = []
+    toast('子智能体仅支持文本消息，已清空附件', 'bad')
+  }
+  showSession(id)
+}
+
+function backFromSession() {
+  const current = findSessionMeta(state.activeSessionId)
+  if (current?.origin !== 'subagent') {
+    backToList()
+    return
+  }
+  const previous = state.sessionStack.pop()
+  if (previous && findSessionMeta(previous)) {
+    showSession(previous)
+    return
+  }
+  if (current.parentSessionId && findSessionMeta(current.parentSessionId)) {
+    state.sessionStack = []
+    showSession(current.parentSessionId)
+    return
+  }
+  backToList()
 }
 
 function backToList() {
@@ -1437,6 +1634,7 @@ function backToList() {
   state.view = 'list'
   state.activeSessionId = null
   state.pendingNewSessionId = null
+  state.sessionStack = []
   render()
 }
 
@@ -1605,10 +1803,12 @@ function buildSessionGroups(index) {
   const sortSessionIds = (ids) => {
     const seen = new Set()
     const members = []
+    const originalOrder = new Map()
     for (const raw of ids || []) {
       const id = String(raw)
       if (seen.has(id)) continue
       seen.add(id)
+      originalOrder.set(id, members.length)
       const session = byId.get(id)
       if (session) members.push(session)
     }
@@ -1617,8 +1817,7 @@ function buildSessionGroups(index) {
       const rightPinned = pinnedOrder.has(right.id)
       if (leftPinned !== rightPinned) return leftPinned ? -1 : 1
       if (leftPinned && rightPinned) return (pinnedOrder.get(left.id) ?? 0) - (pinnedOrder.get(right.id) ?? 0)
-      if ((right.updatedAt || 0) !== (left.updatedAt || 0)) return (right.updatedAt || 0) - (left.updatedAt || 0)
-      return left.id < right.id ? -1 : 1
+      return (originalOrder.get(left.id) ?? 0) - (originalOrder.get(right.id) ?? 0)
     })
   }
   const accounted = new Set()
@@ -1651,12 +1850,30 @@ function toggleSessionGroup(groupId) {
   render()
 }
 
-function renderSessionCard(index, session) {
+function setSortMode(mode) {
+  state.sortMode = mode === 'grouped' ? 'grouped' : 'recent'
+  saveSortMode()
+  render()
+}
+
+function renderSessionCard(index, session, options = {}) {
   const meta = []
+  if (options.workspaceLabel) {
+    meta.push(h('span', {
+      class: 'badge workspace', title: options.workspacePath || options.workspaceLabel,
+    }, options.workspaceLabel))
+  }
   if (session.running) meta.push(h('span', { class: 'badge running' }, '● ' + runningLabel(session)))
   if ((session.queue || []).length > 0) meta.push(h('span', { class: 'badge queue' }, `排队 ${session.queue.length}`))
   const pendingCount = pendingForSession(session.id).length
   if (pendingCount > 0) meta.push(h('span', { class: 'badge pending' }, `待处理 ${pendingCount}`))
+  const childSubagents = directSubagents(index, session.id)
+  if (childSubagents.length > 0) {
+    const childRunning = childSubagents.filter(child => child.running).length
+    meta.push(h('span', {
+      class: 'badge subagents',
+    }, `子智能体 ${childSubagents.length}${childRunning > 0 ? ` · 运行 ${childRunning}` : ''}`))
+  }
   if (session.model) meta.push(h('span', { class: 'badge' }, `${session.model.provider}/${session.model.model}`))
   if (session.permission?.currentValue) meta.push(h('span', { class: 'badge' }, permissionLabel(index, session.permission.currentValue)))
   const context = contextText(session.context)
@@ -1692,23 +1909,58 @@ function renderSessionList(index) {
       h('button', { id: 'new-session-btn', type: 'button', class: 'chip-btn', onClick: openNewSession }, '＋ 新会话'),
     ),
   )
+  const toolbar = h('div', { class: 'list-toolbar' },
+    h('span', { class: 'small' }, '排序'),
+    h('div', { class: 'sort-toggle', role: 'group', 'aria-label': '会话排序' },
+      h('button', {
+        type: 'button', class: `sort-btn${state.sortMode === 'recent' ? ' active' : ''}`,
+        'aria-pressed': state.sortMode === 'recent' ? 'true' : 'false',
+        onClick: () => setSortMode('recent'),
+      }, '最近更新'),
+      h('button', {
+        type: 'button', class: `sort-btn${state.sortMode === 'grouped' ? ' active' : ''}`,
+        'aria-pressed': state.sortMode === 'grouped' ? 'true' : 'false',
+        onClick: () => setSortMode('grouped'),
+      }, '按分组'),
+    ),
+    h('span', { class: 'small toolbar-hint' }, state.sortMode === 'recent' ? '按最新消息活动' : '按工作区分组'),
+  )
   if (sessions.length === 0) {
     return h('div', null,
       head,
+      toolbar,
       pendingOverview,
       h('div', { class: 'empty' }, '电脑端还没有可展示的会话。在 DSH 中新建会话并发送一条消息后，这里会自动出现。'),
+    )
+  }
+  if (state.sortMode === 'recent') {
+    const workspaceLabels = buildWorkspaceLabels(index)
+    const recent = sortSessionsRecent(index, sessions)
+    return h('div', null,
+      head,
+      toolbar,
+      pendingOverview,
+      h('div', { class: 'session-list' }, recent.map(session => {
+        const workspace = workspaceLabels.get(session.id)
+        return renderSessionCard(index, session, {
+          workspaceLabel: workspace?.title,
+          workspacePath: workspace?.path,
+        })
+      })),
     )
   }
   const groups = buildSessionGroups(index)
   if (!groups) {
     return h('div', null,
       head,
+      toolbar,
       pendingOverview,
       h('div', { class: 'session-list' }, sessions.map(session => renderSessionCard(index, session))),
     )
   }
   return h('div', null,
     head,
+    toolbar,
     pendingOverview,
     h('div', { class: 'session-groups' }, groups.map(group => {
       const collapsed = state.collapsedGroups.has(group.id)
@@ -1748,7 +2000,7 @@ function collectPending(index = state.index) {
     seen.add(pending.id)
     items.push(pending)
   }
-  for (const session of index?.sessions || []) {
+  for (const session of allSessionMetas(index)) {
     for (const pending of session.pending || []) push(pending)
   }
   for (const pending of index?.pending || []) push(pending)
@@ -1761,14 +2013,23 @@ function pendingForSession(sessionId) {
 
 function pendingSessionLabel(pending) {
   if (pending.sessionTitle) return pending.sessionTitle
-  const session = state.index?.sessions?.find(item => item.id === pending.sessionId)
+  const session = findSessionMeta(pending.sessionId)
   if (session?.title) return session.title
+  if (session?.origin === 'subagent') return subagentDisplayName(session)
   return pending.sessionId ? String(pending.sessionId).replace(/^session-/, '').slice(0, 8) : ''
 }
 
 function pendingSessionNode(pending, showSession) {
   if (!showSession) return null
-  return h('div', { class: 'p-session small' }, `会话：${pendingSessionLabel(pending) || '未知会话'}`)
+  const label = pendingSessionLabel(pending) || '未知会话'
+  const session = findSessionMeta(pending.sessionId)
+  if (session) {
+    return h('button', {
+      type: 'button', class: 'p-session small p-session-link',
+      onClick: () => openSession(session.id),
+    }, `会话：${label}`)
+  }
+  return h('div', { class: 'p-session small' }, `会话：${label}`)
 }
 
 function renderPendingCard(pending, options = {}) {
@@ -2126,11 +2387,65 @@ function renderApprovalRecord(item) {
   )
 }
 
+const SUBAGENT_NOTICE_TITLES = {
+  completed: '子智能体已完成任务',
+  aborted: '子智能体任务已停止',
+  error: '子智能体执行失败',
+  'max-tokens': '子智能体已达 token 上限',
+  refusal: '子智能体拒绝执行',
+  unknown: '子智能体异常结束',
+}
+
+function subagentNoticeTitle(item) {
+  if (item.kind === 'message') return '子智能体消息'
+  return SUBAGENT_NOTICE_TITLES[item.stopReason] || '子任务状态更新'
+}
+
+function renderSubagentNotice(item) {
+  const open = state.expanded.has(item.id)
+  const sender = item.senderSessionId ? findSessionMeta(item.senderSessionId) : null
+  const senderLabel = sender?.origin === 'subagent'
+    ? subagentDisplayName(sender)
+    : (item.senderSessionId ? subagentShortId(item.senderSessionId) : '')
+  const children = []
+  if (item.summary) children.push(h('div', { class: 'subagent-notice-summary' }, item.summary))
+  if (open) {
+    const body = []
+    if (item.text) {
+      const markdown = h('div', { class: 'msg-body' })
+      markdown.appendChild(renderMarkdown(item.text))
+      body.push(markdown)
+    }
+    if (sender?.origin === 'subagent' && sender.openable) {
+      body.push(h('div', { class: 'subagent-notice-actions' },
+        h('button', {
+          type: 'button', class: 'chip-btn',
+          onClick: () => openSession(sender.id),
+        }, '打开子会话'),
+      ))
+    }
+    if (body.length > 0) children.push(h('div', { class: 'subagent-notice-body' }, ...body))
+  }
+  return h('div', { class: `subagent-notice${open ? ' open' : ''}`, key: item.id },
+    h('button', {
+      type: 'button', class: 'subagent-notice-head', 'aria-expanded': open ? 'true' : 'false',
+      onClick: () => toggleProcess(item.id),
+    },
+      h('span', { class: 'caret' }, '▶'),
+      h('span', { class: 'subagent-notice-title' }, subagentNoticeTitle(item)),
+      senderLabel ? h('span', { class: 'subagent-notice-sender' }, `来自 ${senderLabel}`) : null,
+      h('span', { class: 'small subagent-notice-time' }, fmtTime(item.time)),
+    ),
+    ...children,
+  )
+}
+
 function renderTimelineItem(item) {
   if (item.type === 'error') return renderErrorCard(item)
   if (item.type === 'retry') return renderRetryCard(item)
   if (item.type === 'approval') return renderApprovalRecord(item)
   if (item.type === 'process') return renderProcessCard(item)
+  if (item.type === 'subagent') return renderSubagentNotice(item)
   if (item.type === 'user') {
     const files = Array.isArray(item.files) ? item.files : []
     return h('div', { class: 'msg user', key: `u-${item.seq}` },
@@ -2182,7 +2497,7 @@ function renderArtifacts(artifacts) {
 
 function composerMeta() {
   if (!state.activeSessionId || !state.index) return null
-  return state.index.sessions.find(session => session.id === state.activeSessionId) || null
+  return findSessionMeta(state.activeSessionId)
 }
 
 function openComposerPicker(kind) {
@@ -2200,12 +2515,163 @@ function closeComposerPicker() {
 function renderComposerPicker() {
   const kind = state.composerPicker
   if (!kind) return null
-  const meta = composerMeta()
-  if (!meta) return null
+  const isNewWorkspace = kind === 'new-workspace'
+  const isNewModel = kind === 'new-model'
+  const meta = isNewWorkspace || isNewModel ? null : composerMeta()
+  if (!isNewWorkspace && !isNewModel && !meta) return null
   const index = state.index
   let title = ''
   const body = []
-  if (kind === 'model') {
+  if (isNewWorkspace) {
+    title = '选择工作区'
+    const workspaces = index?.workspaces || []
+    const currentId = state.newSessionWorkspaceId ? String(state.newSessionWorkspaceId) : ''
+    body.push(h('div', { class: 'picker-current' }, `当前：${newSessionWorkspaceLabel(index)}`))
+    const list = h('div', { class: 'picker-list' })
+    const defaultSelected = currentId === ''
+    list.appendChild(h('button', {
+      type: 'button', class: `picker-option${defaultSelected ? ' selected' : ''}`,
+      'aria-pressed': defaultSelected ? 'true' : 'false',
+      onClick: () => {
+        state.newSessionWorkspaceId = null
+        state.composerPicker = null
+        render()
+      },
+    },
+      h('span', { class: 'picker-check', 'aria-hidden': 'true' }, defaultSelected ? '✓' : ''),
+      h('span', { class: 'picker-text' },
+        h('span', { class: 'picker-name' }, '默认工作区'),
+        h('span', { class: 'picker-desc' }, '使用电脑默认工作目录'),
+      ),
+    ))
+    for (const workspace of workspaces) {
+      const id = String(workspace.id)
+      const selected = currentId === id
+      const titleText = workspace.title || workspace.path || '工作区'
+      const description = workspace.title && workspace.path && workspace.path !== workspace.title
+        ? workspace.path
+        : ''
+      list.appendChild(h('button', {
+        type: 'button', class: `picker-option${selected ? ' selected' : ''}`,
+        'aria-pressed': selected ? 'true' : 'false',
+        onClick: () => {
+          state.newSessionWorkspaceId = id
+          state.composerPicker = null
+          render()
+        },
+      },
+        h('span', { class: 'picker-check', 'aria-hidden': 'true' }, selected ? '✓' : ''),
+        h('span', { class: 'picker-text' },
+          h('span', { class: 'picker-name' }, titleText),
+          description ? h('span', { class: 'picker-desc' }, description) : null,
+        ),
+      ))
+    }
+    body.push(list)
+    if (workspaces.length === 0) {
+      body.push(h('div', { class: 'picker-empty' }, '电脑端没有提供已有工作区列表。'))
+    }
+  } else if (isNewModel) {
+    title = '模型与思考强度'
+    const groups = index?.catalogs?.models?.groups || []
+    const defaultModel = index?.catalogs?.models?.default || null
+    const explicit = state.newSessionModel
+    const current = explicit || defaultModel || {}
+    const currentKey = current.provider && current.model ? `${current.provider}::${current.model}` : ''
+    const currentInfo = current.provider && current.model ? findModel(index, current.provider, current.model) : null
+    const currentName = currentInfo?.name || current.model || '电脑默认模型'
+    const currentEffortName = current.reasoningEffort
+      ? ((currentInfo?.reasoning?.efforts || []).find(effort => effort.id === current.reasoningEffort)?.name || current.reasoningEffort)
+      : ''
+    const defaultSelected = explicit === null || explicit === undefined
+    body.push(h('div', { class: 'picker-current' },
+      `当前：${defaultSelected ? `电脑默认${defaultModel ? ` · ${currentName}` : ''}` : currentName}${currentEffortName ? ` · ${currentEffortName}` : ''}`))
+    const defaultList = h('div', { class: 'picker-list' })
+    defaultList.appendChild(h('button', {
+      type: 'button', class: `picker-option${defaultSelected ? ' selected' : ''}`,
+      'aria-pressed': defaultSelected ? 'true' : 'false',
+      onClick: () => {
+        state.newSessionModel = null
+        state.composerPicker = null
+        render()
+      },
+    },
+      h('span', { class: 'picker-check', 'aria-hidden': 'true' }, defaultSelected ? '✓' : ''),
+      h('span', { class: 'picker-text' },
+        h('span', { class: 'picker-name' }, '使用电脑默认模型'),
+        defaultModel?.provider && defaultModel?.model
+          ? h('span', { class: 'picker-desc' }, formatModelChoice(index, defaultModel))
+          : null,
+      ),
+    ))
+    body.push(defaultList)
+    if (groups.length === 0) {
+      body.push(h('div', { class: 'picker-empty' }, '电脑端没有提供模型列表。'))
+    } else {
+      for (const group of groups) {
+        body.push(h('div', { class: 'picker-group-title', key: `g-${group.id}` }, group.name || group.id))
+        const list = h('div', { class: 'picker-list' })
+        for (const model of group.models || []) {
+          const key = `${group.id}::${model.id}`
+          const selected = key === currentKey && !defaultSelected
+          list.appendChild(h('button', {
+            type: 'button', class: `picker-option${selected ? ' selected' : ''}`,
+            'aria-pressed': selected ? 'true' : 'false',
+            onClick: () => {
+              state.newSessionModel = {
+                provider: group.id,
+                model: model.id,
+                ...(model.reasoning?.defaultEffort
+                  ? { reasoningEffort: model.reasoning.defaultEffort }
+                  : {}),
+              }
+              state.composerPicker = null
+              render()
+            },
+          },
+            h('span', { class: 'picker-check', 'aria-hidden': 'true' }, selected ? '✓' : ''),
+            h('span', { class: 'picker-text' },
+              h('span', { class: 'picker-name' }, model.name || model.id),
+              model.id !== (model.name || model.id)
+                ? h('span', { class: 'picker-desc' }, model.id)
+                : null,
+            ),
+          ))
+        }
+        body.push(list)
+      }
+      const efforts = currentInfo?.reasoning?.efforts || []
+      if (efforts.length > 0 && current.provider && current.model) {
+        body.push(h('div', { class: 'picker-section-title' }, '思考强度'))
+        const list = h('div', { class: 'picker-list' })
+        const currentEffort = current.reasoningEffort || ''
+        const choices = [{ id: '', name: '默认思考强度' }, ...efforts.map(effort => ({ id: effort.id, name: effort.name || effort.id }))]
+        if (currentEffort && !efforts.some(effort => effort.id === currentEffort)) {
+          choices.push({ id: currentEffort, name: currentEffort })
+        }
+        for (const effort of choices) {
+          const selected = effort.id === currentEffort
+          list.appendChild(h('button', {
+            type: 'button', class: `picker-option${selected ? ' selected' : ''}`,
+            'aria-pressed': selected ? 'true' : 'false',
+            onClick: () => {
+              state.newSessionModel = {
+                provider: current.provider,
+                model: current.model,
+                ...(effort.id ? { reasoningEffort: effort.id } : {}),
+              }
+              state.composerPicker = null
+              render()
+            },
+          },
+            h('span', { class: 'picker-check', 'aria-hidden': 'true' }, selected ? '✓' : ''),
+            h('span', { class: 'picker-text' }, h('span', { class: 'picker-name' }, effort.name)),
+          ))
+        }
+        body.push(list)
+      }
+    }
+  } else if (kind === 'model') {
     title = '模型与思考强度'
     const groups = index?.catalogs?.models?.groups || []
     const current = meta.model || {}
@@ -2324,6 +2790,7 @@ const composer = {
   attach: null,
   textarea: null,
   fileInput: null,
+  fileLabel: null,
   modelButton: null,
   permissionButton: null,
   stopButton: null,
@@ -2445,7 +2912,7 @@ function ensureComposer() {
   const rootEl = h('div', { class: 'composer', id: 'composer-el' }, inner)
   root.replaceChildren(rootEl)
   Object.assign(composer, {
-    rootEl, slashMenu, pendingJump, attach, textarea, fileInput, modelButton, permissionButton,
+    rootEl, slashMenu, pendingJump, attach, textarea, fileInput, fileLabel, modelButton, permissionButton,
     stopButton, sendButton, hint, meta: null, attachSignature: null,
   })
   return composer
@@ -2474,9 +2941,12 @@ function updateComposer(meta) {
   }
   current.stopButton.hidden = meta.running !== true
   const isSession = Boolean(meta.id)
+  const isSubagent = meta.origin === 'subagent'
   const permissionOptions = state.index?.catalogs?.permissions?.options || []
-  current.modelButton.hidden = !isSession
-  current.permissionButton.hidden = !isSession || permissionOptions.length === 0
+  current.modelButton.hidden = !isSession || isSubagent
+  current.permissionButton.hidden = !isSession || isSubagent || permissionOptions.length === 0
+  current.fileLabel.hidden = isSubagent
+  current.textarea.placeholder = isSubagent ? '给子智能体发送后续消息' : '输入消息，/ 调用命令'
   if (isSession) {
     const model = meta.model || {}
     const modelInfo = model.provider && model.model ? findModel(state.index, model.provider, model.model) : null
@@ -2494,7 +2964,9 @@ function updateComposer(meta) {
     }
   }
   const slashCount = (state.index?.catalogs?.commands || []).length
-  current.hint.textContent = slashCount > 0 ? '输入 / 查看 Slash 命令 · 内容端到端加密' : '内容端到端加密，仅经 OSS 传输'
+  current.hint.textContent = isSubagent
+    ? '子智能体续接消息 · 端到端加密 · 仅支持文本'
+    : (slashCount > 0 ? '输入 / 查看 Slash 命令 · 内容端到端加密' : '内容端到端加密，仅经 OSS 传输')
   updateComposerAttachments()
   updateSendButton()
   updateSlashMenu()
@@ -2511,6 +2983,12 @@ function updateSendButton() {
 function updateSlashMenu() {
   const menu = document.getElementById('slash-menu')
   if (!menu) return
+  const activeMeta = findSessionMeta(state.activeSessionId)
+  if (activeMeta?.origin === 'subagent') {
+    menu.hidden = true
+    menu.replaceChildren()
+    return
+  }
   const raw = state.composerText
   const value = raw.trimStart()
   if (!value.startsWith('/') || /\s/.test(value.slice(1))) {
@@ -2577,7 +3055,7 @@ function renderQueueRow(meta, item, canSteer) {
           type: 'button', class: 'chip-btn primary', disabled: busy,
           onClick: () => { void steerQueued(meta.id, item.id) },
         }, busy ? '发送中…' : '立即发送')
-      : h('span', { class: 'badge brand' }, '待下一步'),
+      : h('span', { class: 'badge brand' }, meta.origin === 'subagent' ? '等待执行' : '待下一步'),
   )
 }
 
@@ -2587,7 +3065,9 @@ function renderQueue(meta) {
   const children = []
   if (queued.length > 0) {
     children.push(h('div', { class: 'queue-title' }, `排队中 · ${queued.length}`))
-    for (const item of queued) children.push(renderQueueRow(meta, item, item.steerable !== false))
+    for (const item of queued) {
+      children.push(renderQueueRow(meta, item, meta.origin !== 'subagent' && item.steerable !== false))
+    }
   }
   if (pendingSteer.length > 0) {
     children.push(h('div', { class: 'queue-title' }, `已加入当前轮 · ${pendingSteer.length}`))
@@ -2596,20 +3076,96 @@ function renderQueue(meta) {
   return h('div', { class: 'queue-box', id: 'queue-list' }, ...children)
 }
 
+function toggleSubagents(parentId) {
+  if (state.collapsedSubagents.has(parentId)) state.collapsedSubagents.delete(parentId)
+  else state.collapsedSubagents.add(parentId)
+  render()
+}
+
+function renderSubagentRow(index, subagent) {
+  const primary = subagentDisplayName(subagent)
+  const secondary = subagent.label && subagent.name && subagent.label !== subagent.name
+    ? subagent.name
+    : ''
+  const meta = []
+  if (subagent.external) {
+    meta.push(h('span', { class: 'badge' }, '外部任务'))
+  } else if (subagent.running) {
+    meta.push(h('span', { class: 'badge running' }, '● ' + subagentStatusLabel(subagent)))
+  } else if (subagentStatusLabel(subagent)) {
+    meta.push(h('span', { class: 'badge' }, subagentStatusLabel(subagent)))
+  }
+  if (!subagent.external) {
+    meta.push(h('span', { class: 'badge brand' }, subagentModeLabel(subagent.mode)))
+  }
+  const duration = subagentDurationMs(subagent)
+  if (duration > 0) meta.push(h('span', { class: 'badge' }, `耗时 ${fmtDuration(duration)}`))
+  const usage = tokenUsageShortText(subagent.tokenUsage)
+  if (usage) meta.push(h('span', { class: 'badge' }, usage))
+  const children = directSubagents(index, subagent.id)
+  if (children.length > 0) meta.push(h('span', { class: 'badge' }, `下级 ${children.length}`))
+  const content = [
+    h('span', { class: 'subagent-row-dot', 'aria-hidden': 'true' }, subagent.running ? '●' : '○'),
+    h('span', { class: 'subagent-row-main' },
+      h('span', { class: 'subagent-row-name' }, primary),
+      secondary ? h('span', { class: 'subagent-row-sub' }, secondary) : null,
+      meta.length > 0 ? h('span', { class: 'subagent-row-meta' }, meta) : null,
+    ),
+  ]
+  if (subagent.openable) {
+    content.push(h('span', { class: 'subagent-row-arrow', 'aria-hidden': 'true' }, '›'))
+    return h('button', {
+      type: 'button', class: 'subagent-row openable', key: subagent.id,
+      title: primary, onClick: () => openSession(subagent.id),
+    }, ...content)
+  }
+  content.push(h('span', { class: 'subagent-row-unavailable small' }, subagent.external ? '仅记录' : '不可打开'))
+  return h('div', { class: 'subagent-row', key: subagent.id, title: primary }, ...content)
+}
+
+function renderSubagentsSection(index, parentId, children) {
+  if (!children || children.length === 0) return null
+  const collapsed = state.collapsedSubagents.has(parentId)
+  const running = children.filter(child => child.running).length
+  return h('section', { class: 'subagents-section', id: 'subagents-section' },
+    h('button', {
+      type: 'button', class: 'subagents-head', 'aria-expanded': collapsed ? 'false' : 'true',
+      onClick: () => toggleSubagents(parentId),
+    },
+      h('span', { class: 'group-chevron', 'aria-hidden': 'true' }, collapsed ? '▸' : '▾'),
+      h('span', { class: 'subagents-title' }, '子智能体'),
+      h('span', { class: 'group-count' }, `${children.length}${running > 0 ? ` · 运行 ${running}` : ''}`),
+      h('span', { class: 'small subagents-toggle' }, collapsed ? '展开' : '收起'),
+    ),
+    collapsed
+      ? null
+      : h('div', { class: 'subagents-list' },
+          ...children.map(child => renderSubagentRow(index, child)),
+        ),
+  )
+}
+
 function renderSessionView(index, meta, data) {
   const allPending = collectPending(index)
   const pending = [
     ...allPending.filter(item => item.sessionId === meta.id),
     ...allPending.filter(item => item.sessionId !== meta.id),
   ]
+  const isSubagent = meta.origin === 'subagent'
+  const parentMeta = isSubagent && meta.parentSessionId ? findSessionMeta(meta.parentSessionId) : null
+  const children = directSubagents(index, meta.id)
   const goal = meta.goal
+  const { queued, pendingSteer } = splitQueue(meta)
+  const childDuration = isSubagent ? subagentDurationMs(meta) : 0
+  const displayName = isSubagent ? subagentDisplayName(meta) : (meta.title || data?.title || '会话')
+  const backTitle = isSubagent ? '返回父会话' : '返回会话列表'
   const sticky = h('div', { class: 'session-head-sticky' },
     h('div', { class: 's-head-row' },
       h('button', {
-        id: 'back-to-list', type: 'button', class: 'back', onClick: backToList,
-        'aria-label': '返回会话列表', title: '返回会话列表',
+        id: 'back-to-list', type: 'button', class: 'back', onClick: backFromSession,
+        'aria-label': backTitle, title: backTitle,
       }, '‹'),
-      h('div', { class: 's-name', title: meta.title || data?.title || '会话' }, meta.title || data?.title || '会话'),
+      h('div', { class: 's-name', title: displayName }, displayName),
       sessionOnlineNode(),
       h('span', { id: 'session-time', class: 'small s-time' }, relTime(meta.updatedAt)),
     ),
@@ -2617,15 +3173,29 @@ function renderSessionView(index, meta, data) {
       h('span', {
         id: 'session-live-badge',
         class: meta.running ? 'badge running' : 'badge',
-      }, meta.running ? '● ' + runningLabel(meta) : '空闲'),
-      splitQueue(meta).queued.length > 0 ? h('span', { class: 'badge queue' }, `排队 ${splitQueue(meta).queued.length}`) : null,
-      splitQueue(meta).pendingSteer.length > 0 ? h('span', { class: 'badge' }, `待下一步 ${splitQueue(meta).pendingSteer.length}`) : null,
+      }, isSubagent
+        ? (meta.running ? '● ' + runningLabel(meta) : subagentStatusLabel(meta))
+        : (meta.running ? '● ' + runningLabel(meta) : '空闲')),
+      isSubagent ? h('span', { class: 'badge brand' }, `子智能体 · ${subagentModeLabel(meta.mode)}`) : null,
+      childDuration > 0 ? h('span', { class: 'badge' }, `耗时 ${fmtDuration(childDuration)}`) : null,
+      queued.length > 0 ? h('span', { class: 'badge queue' }, `排队 ${queued.length}`) : null,
+      pendingSteer.length > 0 ? h('span', { class: 'badge' }, `待下一步 ${pendingSteer.length}`) : null,
       pending.length > 0 ? h('span', { class: 'badge pending' }, `待处理 ${pending.length}`) : null,
       contextText(meta.context) ? h('span', { class: 'badge' }, contextText(meta.context)) : null,
       tokenUsageShortText(meta.tokenUsage)
         ? h('span', { class: 'badge', title: tokenUsageText(meta.tokenUsage) }, tokenUsageShortText(meta.tokenUsage))
         : null,
+      isSubagent && meta.running
+        ? h('button', {
+            type: 'button', class: 'chip-btn danger-chip',
+            onClick: () => { void stopSession(meta.id) },
+          }, '停止')
+        : null,
     ),
+    parentMeta
+      ? h('div', { class: 'subagent-parent-line small' },
+          `父会话：${parentMeta.title || (parentMeta.origin === 'subagent' ? subagentDisplayName(parentMeta) : subagentShortId(parentMeta.id))}`)
+      : null,
   )
   const panel = goal?.objective
     ? h('div', { class: 'session-panel' },
@@ -2638,7 +3208,10 @@ function renderSessionView(index, meta, data) {
 
   const timeline = h('div', { class: 'timeline' })
   if (!data) {
-    timeline.appendChild(h('div', { class: 'empty' }, meta.sessionEtag ? '正在读取会话…' : '电脑端尚未同步这个会话的内容。'))
+    const waitingText = meta.sessionEtag
+      ? '正在读取会话…'
+      : (isSubagent && meta.openable ? '正在请求电脑端同步子会话…' : '电脑端尚未同步这个会话的内容。')
+    timeline.appendChild(h('div', { class: 'empty' }, waitingText))
   } else {
     const items = Array.isArray(data.items) ? data.items : []
     if (items.length === 0) timeline.appendChild(h('div', { class: 'empty' }, '暂无消息'))
@@ -2648,21 +3221,59 @@ function renderSessionView(index, meta, data) {
     }
   }
   const artifacts = renderArtifacts(meta.artifacts || data?.artifacts || [])
+  const readonlyNote = isSubagent && !meta.promptable
+    ? h('div', { class: 'subagent-readonly-note' },
+        meta.external
+          ? '外部任务没有本地子会话记录，仅展示目录信息。'
+          : meta.mode === 'one-shot'
+            ? '一次性子智能体会话为只读记录，不能继续发送消息。'
+            : '该子智能体会话暂不可继续发送消息，仅可查看。')
+    : null
   return h('div', null,
     sticky,
     panel,
+    renderSubagentsSection(index, meta.id, children),
     pending.length > 0
       ? h('div', { class: 'pending-list', id: 'pending-list' }, pending.map(item => renderPendingCard(item, { showSession: item.sessionId !== meta.id })))
       : null,
     timeline,
     artifacts,
+    readonlyNote,
     renderQueue(meta),
-    data ? null : h('div', { class: 'small', style: { padding: '0 2px 10px' } }, meta.sessionEtag ? '正在加载…' : '等待电脑端同步…'),
+    data ? null : h('div', { class: 'small', style: { padding: '0 2px 10px' } },
+      meta.sessionEtag ? '正在加载…' : (isSubagent && meta.openable ? '正在同步子会话…' : '等待电脑端同步…')),
   )
+}
+
+function newSessionWorkspaceLabel(index) {
+  if (!state.newSessionWorkspaceId) return '默认工作区'
+  const workspace = (index?.workspaces || []).find(item => String(item.id) === String(state.newSessionWorkspaceId))
+  if (!workspace) return '默认工作区'
+  return workspace.title || workspace.path || '工作区'
+}
+
+function formatModelChoice(index, choice) {
+  if (!choice?.provider || !choice?.model) return '电脑默认模型'
+  const info = findModel(index, choice.provider, choice.model)
+  const effort = choice.reasoningEffort
+    ? ((info?.reasoning?.efforts || []).find(item => item.id === choice.reasoningEffort)?.name || choice.reasoningEffort)
+    : ''
+  return `${info?.name || choice.model}${effort ? ` · ${effort}` : ''}`
+}
+
+function newSessionModelLabel(index) {
+  if (!state.newSessionModel) {
+    const fallback = index?.catalogs?.models?.default
+    return fallback?.provider && fallback?.model
+      ? `电脑默认：${formatModelChoice(index, fallback)}`
+      : '电脑默认模型'
+  }
+  return formatModelChoice(index, state.newSessionModel)
 }
 
 function renderNewSessionView() {
   const pending = collectPending()
+  const index = state.index
   const sticky = h('div', { class: 'session-head-sticky' },
     h('div', { class: 's-head-row' },
       h('button', {
@@ -2676,12 +3287,35 @@ function renderNewSessionView() {
       h('span', { class: 'badge' }, '发送第一条消息后创建'),
     ),
   )
+  const workspace = state.newSessionWorkspaceId
+    ? (index?.workspaces || []).find(item => String(item.id) === String(state.newSessionWorkspaceId))
+    : null
+  const options = h('div', { class: 'new-session-options' },
+    h('button', {
+      type: 'button', class: 'option-button', id: 'new-workspace-btn',
+      title: workspace?.path || '使用电脑默认工作目录',
+      onClick: () => { state.composerPicker = 'new-workspace'; render() },
+    },
+      h('span', { class: 'option-label' }, '工作区'),
+      h('span', { class: 'option-value' }, newSessionWorkspaceLabel(index)),
+      h('span', { class: 'option-arrow', 'aria-hidden': 'true' }, '›'),
+    ),
+    h('button', {
+      type: 'button', class: 'option-button', id: 'new-model-btn',
+      onClick: () => { state.composerPicker = 'new-model'; render() },
+    },
+      h('span', { class: 'option-label' }, '模型'),
+      h('span', { class: 'option-value' }, newSessionModelLabel(index)),
+      h('span', { class: 'option-arrow', 'aria-hidden': 'true' }, '›'),
+    ),
+  )
   return h('div', null,
     sticky,
+    options,
     pending.length > 0
       ? h('div', { class: 'pending-list', id: 'pending-list' }, pending.map(item => renderPendingCard(item, { showSession: true })))
       : null,
-    h('div', { class: 'empty', style: { padding: '18px 12px' } }, '在下方输入消息或添加附件，发送后将在这台电脑上新建一个会话。'),
+    h('div', { class: 'empty', style: { padding: '18px 12px' } }, '选择工作区和模型后，在下方输入消息或添加附件，发送后将在这台电脑上新建一个会话。'),
   )
 }
 
@@ -2701,13 +3335,14 @@ function renderContent() {
   }
   if (state.view === 'new') return renderNewSessionView()
   if (state.view === 'session' && state.activeSessionId) {
-    const meta = state.index.sessions.find(session => session.id === state.activeSessionId)
+    const meta = findSessionMeta(state.activeSessionId)
     if (meta) {
       const data = state.sessions.get(meta.id)?.data || null
       return renderSessionView(state.index, meta, data)
     }
     state.view = 'list'
     state.activeSessionId = null
+    state.sessionStack = []
   }
   return renderSessionList(state.index)
 }
@@ -2742,13 +3377,44 @@ function catalogKey() {
 function backgroundContentKey() {
   if (!currentPairing()) return 'pair'
   if (!state.index) return `noindex:${state.initializing ? 1 : 0}:${state.error || ''}`
-  if (state.view === 'new') return JSON.stringify({ view: 'new', pending: collectPending() })
+  if (state.view === 'new') {
+    return JSON.stringify({
+      view: 'new', pending: collectPending(), catalogs: catalogKey(),
+      workspaces: state.index.workspaces || [],
+      workspaceId: state.newSessionWorkspaceId,
+      model: state.newSessionModel,
+    })
+  }
   if (state.view === 'session' && state.activeSessionId) {
-    const meta = state.index.sessions.find(session => session.id === state.activeSessionId)
+    const meta = findSessionMeta(state.activeSessionId)
     if (!meta) return null
     const data = state.sessions.get(meta.id)
+    const children = directSubagents(state.index, meta.id).map(child => ({
+      id: child.id,
+      mode: child.mode,
+      label: child.label || null,
+      name: child.name || null,
+      title: child.title || null,
+      running: child.running === true,
+      live: child.live || null,
+      timing: child.timing || null,
+      tokenUsage: child.tokenUsage || null,
+      updatedAt: child.updatedAt || 0,
+      lastActivityAt: child.lastActivityAt || 0,
+      sessionEtag: child.sessionEtag || null,
+      openable: child.openable === true,
+      external: child.external === true,
+    }))
     return JSON.stringify({
       id: meta.id,
+      origin: meta.origin || null,
+      mode: meta.mode || null,
+      label: meta.label || null,
+      name: meta.name || null,
+      promptable: meta.promptable === true,
+      external: meta.external === true,
+      timing: meta.timing || null,
+      live: meta.live || null,
       title: meta.title || null,
       running: meta.running === true,
       model: meta.model || null,
@@ -2765,6 +3431,7 @@ function backgroundContentKey() {
       dataTitle: data?.data?.title || null,
       itemCount: data?.data?.items?.length || 0,
       catalogs: catalogKey(),
+      children,
     })
   }
   return null
@@ -2774,7 +3441,9 @@ function updateSessionDynamic(meta) {
   if (!meta) return
   const badge = document.getElementById('session-live-badge')
   if (badge) {
-    badge.textContent = meta.running ? '● ' + runningLabel(meta) : '空闲'
+    badge.textContent = meta.origin === 'subagent'
+      ? (meta.running ? '● ' + runningLabel(meta) : subagentStatusLabel(meta))
+      : (meta.running ? '● ' + runningLabel(meta) : '空闲')
     badge.className = meta.running ? 'badge running' : 'badge'
   }
   const time = document.getElementById('session-time')
@@ -2876,8 +3545,10 @@ function render(force = true) {
     if (state.view === 'new') {
       composerMeta = { id: null, running: false, pending: collectPending() }
     } else if (state.view === 'session' && state.activeSessionId) {
-      const active = state.index.sessions.find(session => session.id === state.activeSessionId)
-      composerMeta = active ? { ...active, pending: collectPending() } : null
+      const active = findSessionMeta(state.activeSessionId)
+      if (active && (active.origin !== 'subagent' || active.promptable === true)) {
+        composerMeta = { ...active, pending: collectPending() }
+      }
     }
   }
   updateComposer(composerMeta)
@@ -2921,6 +3592,7 @@ function render(force = true) {
 
 async function boot() {
   state.pairings = loadPairings()
+  state.sortMode = loadSortMode()
   const savedActive = localStorage.getItem(API_STORAGE_ACTIVE)
   if (savedActive && state.pairings.some(item => item.id === savedActive)) state.activeId = savedActive
   else if (state.pairings.length > 0) state.activeId = state.pairings[0].id

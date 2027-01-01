@@ -10,13 +10,21 @@ function makeBridge(overrides = {}) {
   const uploaded = []
   const executed = []
   const queuedActions = []
+  const created = []
+  const selectedModels = []
+  const resolvedAgents = []
   const ctx = {
     logger: { warn() {} },
+    sessionQuery: overrides.sessionQuery,
+    get(name) { return overrides.services?.[name] },
     sessionController: {
-      async resolveAgent(id) { return { agent: { id, session: { id } } } },
-      async create() { return { sessionId: 's-new' } },
+      async resolveAgent(id) { resolvedAgents.push(id); return { agent: { id, session: { id } } } },
+      async create(request) { created.push(request); return { sessionId: 's-new' } },
       async prompt(request) { prompted.push(request); return { accepted: true } },
-      async selectModel(request) { return { selected: { provider: request.provider, model: request.model } } },
+      async selectModel(request) {
+        selectedModels.push(request)
+        return { selected: { provider: request.provider, model: request.model } }
+      },
       async updateQueue(request) { queuedActions.push(request); return { accepted: true } },
       cancel() { return { accepted: true } },
     },
@@ -66,7 +74,10 @@ function makeBridge(overrides = {}) {
   }
   bridge.current = runtime
   bridge.started = true
-  return { bridge, runtime, prompted, uploaded, executed, queuedActions, key: cryptoKey, ossCalls }
+  return {
+    bridge, runtime, prompted, uploaded, executed, queuedActions, created, selectedModels,
+    resolvedAgents, key: cryptoKey, ossCalls,
+  }
 }
 
 test('send command decrypts an uploaded file and prompts with text plus file receipt', async () => {
@@ -137,6 +148,103 @@ test('send command without sessionId creates a session and prompts it', async ()
   assert.equal(prompted.length, 1)
   assert.equal(prompted[0].sessionId, 's-new')
   assert.deepEqual(prompted[0].content, [{ type: 'text', text: 'hello new session' }])
+})
+
+test('send command creates a new session in the selected workspace with the selected model', async () => {
+  const { bridge, runtime, prompted, created, selectedModels } = makeBridge()
+  const result = await bridge.executeCommand(runtime, {
+    type: 'send',
+    text: 'start here',
+    workspaceId: 'workspace-1',
+    modelProvider: 'bailian',
+    modelId: 'm1',
+    reasoningEffort: 'high',
+    requestId: 'req-new',
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(created, [{ workspaceId: 'workspace-1' }])
+  assert.deepEqual(selectedModels, [{
+    sessionId: 's-new', provider: 'bailian', model: 'm1', reasoningEffort: 'high',
+  }])
+  assert.equal(prompted.length, 1)
+  assert.equal(prompted[0].sessionId, 's-new')
+  assert.deepEqual(prompted[0].content, [{ type: 'text', text: 'start here' }])
+})
+
+test('subagent send routes through the subagent service after restoring its root', async () => {
+  const calls = { prompt: [], interrupts: [], resolved: [] }
+  const subagents = {
+    async prompt(request) { calls.prompt.push(request); return { messageId: 'child-msg-1' } },
+    interruptByUser(childId) { calls.interrupts.push(childId); return { accepted: true } },
+  }
+  const headers = {
+    'child-1': { id: 'child-1', origin: 'subagent', parentSession: 'session-root' },
+    'session-root': { id: 'session-root' },
+  }
+  const { bridge, runtime, prompted, resolvedAgents } = makeBridge({
+    services: { subagents },
+    sessionQuery: { async readSession(id) { return { session: headers[id], events: [] } } },
+  })
+  const result = await bridge.executeCommand(runtime, {
+    type: 'send', sessionId: 'child-1', text: 'continue work',
+    requestId: 'req-child', mode: 'queue', timeZone: 'Asia/Shanghai',
+  })
+  assert.equal(result.ok, true)
+  assert.equal(prompted.length, 0)
+  assert.deepEqual(resolvedAgents, ['session-root'])
+  assert.deepEqual(calls.prompt, [{
+    requestId: 'req-child',
+    childSessionId: 'child-1',
+    delivery: 'queue',
+    content: [{ type: 'text', text: 'continue work' }],
+    clientTimeZone: 'Asia/Shanghai',
+  }])
+
+  const cancelled = await bridge.executeCommand(runtime, { type: 'cancel', sessionId: 'child-1' })
+  assert.equal(cancelled.ok, true)
+  assert.deepEqual(calls.interrupts, ['child-1'])
+})
+
+test('subagent send rejects files and maps non-resumable errors', async () => {
+  const subagents = {
+    async prompt() {
+      const error = new Error('subagent cannot be resumed')
+      error.code = 'subagent/not-resumable'
+      throw error
+    },
+  }
+  const headers = {
+    'child-1': { id: 'child-1', origin: 'subagent', parentSession: 'session-root' },
+    'session-root': { id: 'session-root' },
+  }
+  const { bridge, runtime } = makeBridge({
+    services: { subagents },
+    sessionQuery: { async readSession(id) { return { session: headers[id], events: [] } } },
+  })
+  const withFile = await bridge.executeCommand(runtime, {
+    type: 'send', sessionId: 'child-1', text: 'see file', uploads: [{ id: 'upl12345' }],
+  })
+  assert.equal(withFile.ok, false)
+  assert.match(withFile.error, /仅支持文本/)
+
+  const oneShot = await bridge.executeCommand(runtime, {
+    type: 'send', sessionId: 'child-1', text: 'again',
+  })
+  assert.equal(oneShot.ok, false)
+  assert.match(oneShot.error, /一次性任务/)
+})
+
+test('requestSession marks a known subagent child for on-demand payload sync', async () => {
+  const { bridge, runtime } = makeBridge()
+  runtime.subagentsLoaded = true
+  runtime.subagentIds = new Set(['child-1'])
+  const result = await bridge.executeCommand(runtime, { type: 'requestSession', sessionId: 'child-1' })
+  assert.equal(result.ok, true)
+  assert.ok(runtime.requestedSessions.has('child-1'))
+  if (runtime.publishTimer) {
+    clearTimeout(runtime.publishTimer)
+    runtime.publishTimer = null
+  }
 })
 
 test('steerQueued command delegates a queue steer action to sessionController.updateQueue', async () => {

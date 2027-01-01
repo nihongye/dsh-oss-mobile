@@ -23,7 +23,7 @@ https://raw.githubusercontent.com/nihongye/dsh-oss-mobile/main/market/index.json
 
 - 条目名称：`dsh-oss-mobile`
 - 来源：`https://github.com/nihongye/dsh-oss-mobile`，索引固定到具体提交，包目录为 `dsh-oss-mobile`
-- 由 `dsh-oss-mobile/package.json` 生成（当前版本 `0.2.2`），要求 DSH `>=0.3.0-0`
+- 由 `dsh-oss-mobile/package.json` 生成（当前版本 `0.3.0`），要求 DSH `>=0.3.0-0`
 - 图标：来自 `dsh-oss-mobile/icon.svg` 的内联 base64 SVG
 - DSH 推导出的安装 spec（兼容 pnpm）：`git+https://github.com/nihongye/dsh-oss-mobile.git#<commit>&path:/dsh-oss-mobile`
 

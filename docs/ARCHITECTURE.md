@@ -60,7 +60,7 @@ The phone never talks to the computer directly. It reads encrypted state from OS
 
 - `index.js` — registers the DSH plugin, injects required services, mounts HTTP routes under `/dsh-oss-mobile/api`, and subscribes to session/agent/workspace events.
 - `lib/bridge.js` — bridge runtime: OSS client and STS lifecycle, index/session publishing, command polling and execution, approvals/questions resolution, queue/live/token/workspace projections, artifact upload, bootstrap refresh.
-- `lib/timeline.js` — pure projections: `buildTimeline`, `summarizeEvents`, `tokenUsageFromEvents`/`normalizeTokenUsage`; safe mobile-oriented timeline; process-card aggregation, model retry/terminal error cards, resolved approval records and tool failure metadata.
+- `lib/timeline.js` — pure projections: `buildTimeline`, `summarizeEvents`, `tokenUsageFromEvents`/`normalizeTokenUsage`, `subagentCatalogFromEvents`, `subagentIdentityFromEvents`; safe mobile-oriented timeline; process-card aggregation, model retry/terminal error cards, resolved approval records, parent subagent settled/relay notices and tool failure metadata.
 - `lib/oss.js` — Aliyun STS `AssumeRole` and OSS REST operations with signing, list, get/put/delete, conditional ETag requests and CORS lookup.
 - `lib/crypto.js` — AES-256-GCM JSON/binary envelopes with AAD binding.
 - `lib/credential.js` — credential file/text parsing, private state/credential storage, settings resolution, pairing-key rotation.
@@ -118,8 +118,8 @@ No admin AK is needed in Cloud Shell. `--new-access-key` is required if the RAM 
 | Object | Public? | Written by | Purpose |
 |---|---|---|---|
 | `<prefix>/<deviceId>/bootstrap.json` | yes (object ACL) | Host | Encrypted STS credentials + routing metadata |
-| `<prefix>/<deviceId>/index.json` | no | Host | Encrypted session list/meta, catalogs, workspaces, command results, generatedAt |
-| `<prefix>/<deviceId>/sessions/<sessionId>.json` | no | Host | Encrypted timeline and artifacts metadata for one session |
+| `<prefix>/<deviceId>/index.json` | no | Host | Encrypted session list/meta, subagent catalog metadata, catalogs, workspaces, command results, generatedAt |
+| `<prefix>/<deviceId>/sessions/<sessionId>.json` | no | Host | Encrypted timeline and artifacts metadata for one root or requested subagent session |
 | `<prefix>/<deviceId>/commands/<id>.json` | no | Phone | Encrypted write-once commands |
 | `<prefix>/<deviceId>/uploads/<id>` | no | Phone | Encrypted file uploads; Host deletes after staging |
 | `<prefix>/<deviceId>/artifacts/<id>` | no | Host | Encrypted presented artifacts; content-addressed |
@@ -135,8 +135,9 @@ All object payloads use AES-256-GCM. AAD binds the object to its logical identit
 - Event listeners trigger `markDirty` with a 450ms debounce; live assistant-stream phase changes use an 800ms timer.
 - A 20s housekeeping tick refreshes STS when needed and schedules a publish if more than 12s passed without one.
 - A command poll runs every 1.2s (LIST of the commands prefix).
-- `publish` lists DSH sessions, filters subagents/archived/blank sessions, keeps the newest 40, refreshes session payloads and writes changed objects.
-- Session payloads include only timeline items plus metadata: title, model, permission, goal, context pressure, cumulative token usage, queue, active live phase, artifacts, session ETag and last sequence.
+- `publish` keeps the newest 40 ordinary root sessions (archived and blank-unless-running sessions hidden) and also publishes a top-level `subagents` array for reachable descendants, with up to 60 children per root and 200 total metadata rows. Each subagent entry carries its parent/root, mode/label/name, running/status, timing, token and model hints, and whether it is openable/promptable/external.
+- Root session payloads are built as before. A child conversation `sessions/<id>.json` is built and uploaded only after the phone's `requestSession` command marks that child requested; catalog metadata alone does not upload child transcripts.
+- Session payloads include only timeline items plus metadata: title, model, permission, goal, context pressure, cumulative token usage, queue, active live phase, artifacts, session ETag and last sequence. Parent timelines include subagent settled notices and relay messages with their stop reason/sender identity.
 - The top-level index also carries a top-level `pending` list of every active approval/question, including requests from sessions hidden from the phone (archived or subagent sessions); each entry names its session so the phone can answer it.
 - Live phase is derived from `agent/assistant-stream` and active tool calls: `thinking`, generating/preparing/tool phases and tool names only.
 - Commands are decrypted, executed, recorded in a bounded `commandResults` list, and deleted. Command result AADs/ids are bound to the command identity.
@@ -144,23 +145,25 @@ All object payloads use AES-256-GCM. AAD binds the object to its logical identit
 ### Phone side
 
 - Polls `index.json` every 2 seconds while the page is visible (foreground), with `If-None-Match`; a 304 is still an OSS GET request for billing purposes.
-- When index changes, updates state and fetches only the active session object when its ETag differs.
+- When index changes, updates state and fetches only the active session object when its ETag differs. When a subagent child is opened and its index entry has no session ETag yet, the app sends `requestSession`; once the next index publishes the ETag, it fetches the child object.
 - Opening a session / creating a session schedules an immediate poll; after sending a command another poll fires after about 350ms and a follow-up at about 1.2s.
 - Commands are encrypted and written to a unique command object; uploads are encrypted objects under `uploads/`.
 - The app UI lives in `https://appassets.local`; OSS CORS should allow `*` (default) or that origin.
 
 ### Command types
 
-- `send` — prompt a session (existing or newly created), optional uploads; normal messages use DSH queue mode.
+- `send` — prompt a session (existing or newly created), optional uploads; normal messages use DSH queue mode. A new session accepts `workspaceId` and `modelProvider`/`modelId`/`reasoningEffort`; a subagent child is text-only and routes through DSH `subagents.prompt` after the Host restores the child's live root.
 - `answer` — approval outcome or structured question answer.
-- `steerQueued` — move a `next-turn` queued item into the current turn.
-- `selectModel`, `setPermission`, `cancel`, `refresh`.
+- `steerQueued` — move a `next-turn` queued item into the current turn (root sessions only; subagent children are guarded).
+- `requestSession` — mark a known local subagent child for on-demand timeline upload on the next publish.
+- `selectModel`, `setPermission`, `cancel`, `refresh`. `cancel` uses `subagents.interruptByUser` for a child; child model/permission changes are guarded because children inherit policy.
 
 ## 7. Semantic projections
 
-- **Timeline**: chronological user messages, Assistant text (including narration attached to tool-call messages), aggregate process cards, resolved approval records, model retry cards and terminal turn-error cards. Tool arguments, tool results and raw reasoning text are not included. Process cards contain step count, tool call count, thinking segments/characters, duration, per-tool counts, and tool failure codes/user-facing reasons (never tool result contents). Retry cards show the latest retry state, attempt/maximum count, failure message and code; terminal errors cover `turn/end` error and crash-interrupted turns, with provider AUTH diagnostics redacted.
+- **Timeline**: chronological user messages, Assistant text (including narration attached to tool-call messages), aggregate process cards, resolved approval records, model retry cards, terminal turn-error cards, and parent-session `subagent-settled`/`agent-message` notices (stop reason, sender id, safe summary/closing text). Tool arguments, tool results and raw reasoning text are not included. Process cards contain step count, tool call count, thinking segments/characters, duration, per-tool counts, and tool failure codes/user-facing reasons (never tool result contents). Retry cards show the latest retry state, attempt/maximum count, failure message and code; terminal errors cover `turn/end` error and crash-interrupted turns, with provider AUTH diagnostics redacted.
 - **Token usage**: cumulative buckets `uncachedInputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `outputTokens`, plus derived total and cache-hit percentage. The projection uses DSH's `tokenUsage` projection when live, with an event-log fallback using the same retry/replacement rules.
-- **Sessions/workspaces**: sessions are grouped by DSH workspace registry order, archived sessions hidden by default, ungrouped sessions last, sessions ordered by update time with pinned sessions first.
+- **Sessions/workspaces**: the phone defaults to a flat list ordered by latest conversation activity (`lastActivityAt`, the newest event time, falling back to the summary update time) with pinned sessions first. A toggle switches to non-recent sorting grouped by the DSH workspace registry order (ungrouped last); the app still hides archived sessions and blank sessions until they run. New-session creation can select an existing Workspace and model; the Host passes `workspaceId` and applies the selected model before the first prompt.
+- **Subagents**: the Host reads parent `subagent/catalog` facts and child `subagent/descriptor` identity, publishes direct-child metadata and timing, and lets the phone open read-only one-shot children, metadata-only external task leaves, and continuable children with text follow-up prompts and Stop. Parent settled/relay notices are rendered as trigger-like cards that can open the child.
 - **Queue**: `next-turn` entries are steerable via `立即发送`; `next-step` entries are already steering and shown in a separate group (`已加入当前轮` / `待下一步`).
 - **Artifacts**: presented files are content-addressed. The phone previews images, text/Markdown/JSON/code, and sandboxed HTML; HTML over 3 MiB is rejected from preview (not truncated). Downloads are always the full decrypted file.
 - **Pending approvals/questions**: the Host listens across all agent scopes, publishes pending requests both per session and in the top-level `pending` list, and races phone answers against the local DSH UI. A local chain with no desktop answerer (`unavailable` for approvals, `NO_PROVIDER` for questions) no longer settles immediately; the phone can still answer. The first answer wins, and a resolution record is exposed for the DSH Client to settle the local pending UI. Resolved approvals are also projected as timeline records.
@@ -181,6 +184,8 @@ All object payloads use AES-256-GCM. AAD binds the object to its logical identit
 - Session view background updates use a content signature: changes to live phase or relative timestamps do not rebuild the timeline; content is rebuilt only when relevant metadata/session data changes.
 - Background renders are deferred while a text input inside the content root is focused (for example a question's custom answer field); the composer itself never blocks content updates.
 - Model, permission and attach actions are compact icon buttons in one row with stop/send. Tapping model/permission opens a sheet whose header and selected checkmark reflect the live current model/effort/permission; the sheet reads current state from the latest index.
+- The list toolbar switches between `最近更新` and `按分组`; the new-session view exposes workspace/model option buttons that open selection sheets. The session view renders a collapsible subagent section with status/mode/timing badges; child views show their parent link, hide model/permission/attach controls, and show a text-only follow-up composer only for continuable children.
+- Parent subagent notices are collapsible cards with localized titles by stop reason; expanded content uses the same safe Markdown renderer and offers an `打开子会话` action when the sender is openable.
 - Artifact previews are a modal sheet with zoom controls (−/+/reset, 25% steps, up to 400%) and two-finger pinch for images/text/HTML. Preview DOM is not rebuilt by background polling.
 - Timeline error, retry and approval-record cards are rendered from timeline items. Pending approvals/questions from the top-level index are shown in the session list, session view and new-session view; requests belonging to another session are labelled with that session.
 - The offline/local render stack uses vanilla DOM helpers (`h`) without a framework; Markdown is rendered through a safe subset renderer using text nodes.
@@ -188,7 +193,7 @@ All object payloads use AES-256-GCM. AAD binds the object to its logical identit
 ## 10. Security model
 
 - Pairing key is the root of trust; OSS objects are encrypted before upload, and the Host does not rely on bucket privacy for confidentiality.
-- Tool arguments, tool result contents and raw reasoning text are not uploaded. Process cards may carry tool names, failure codes and user-facing failure reasons; approval history carries the user-facing tool name and reason. These are user-facing diagnostics, not raw tool result payloads.
+- Tool arguments, tool result contents and raw reasoning text are not uploaded. Process cards may carry tool names, failure codes and user-facing failure reasons; approval history carries the user-facing tool name and reason. Subagent catalog metadata, parent settled/relay notices and requested child timelines follow the same rule. These are user-facing diagnostics, not raw tool result payloads.
 - Only `bootstrap.json` is public-read; its contents are ciphertext. An attacker with the ciphertext but no pairing key cannot recover STS credentials.
 - STS limits credential lifetime; the role/permission is scoped to the bucket/prefix. The generated setup script uses a temporary `AliyunOSSFullAccess` attachment only during provisioning and detaches it.
 - Per-PC provisioning isolates RAM users, roles, policies, AccessKeys and prefixes so one stolen AccessKey can be revoked independently; legacy mode shares one AccessKey. The Host records `pcName` and includes it in the AssumeRole session name for ActionTrail correlation.
@@ -202,13 +207,13 @@ All object payloads use AES-256-GCM. AAD binds the object to its logical identit
 - STS expiry: Host refreshes before expiry; app refreshes bootstrap near expiry or on 403.
 - OSS request failures/network changes: UI keeps last known state, retries on the next poll, and shows error/toast states.
 - Command delivery is not exactly-once across Host crashes: a command is deleted after execution; if the Host crashes before deletion, a retry may repeat a non-idempotent action. Command results are bounded to 30 in `index.json`.
-- Only 40 newest ordinary sessions are synchronized; archived sessions are hidden; subagent/side sessions are not shown.
+- Only the newest 40 ordinary root sessions are synchronized; archived sessions are hidden. Subagent metadata is capped at 60 per root and 200 total rows, and child conversation payloads are loaded on demand. External task entries have no local child session; one-shot children are read-only; continuable children accept text-only follow-ups and Stop but not model/permission changes, attachments or queue steering.
 - No in-app live camera QR scanner; no arbitrary queue edit/removal/fork; no goal editing; no inline timeline image preview.
 - Multiple phones share the same pairing key and no per-device identity/revocation list exists.
 
 ## 12. Build, tests and release
 
-- `cd dsh-oss-mobile && npm test` runs the Node test suite (crypto, timeline/privacy, credential parsing/import, approval/question races including no-answerer fallback, error/retry/approval projections, queue, live, token usage, workspaces, commands, client settlement).
+- `cd dsh-oss-mobile && npm test` runs the Node test suite (crypto, timeline/privacy, subagent notices/catalog and lazy publication, continuation/stop and requestSession routing, new-session workspace/model selection, credential parsing/import, approval/question races including no-answerer fallback, error/retry/approval projections, queue, live, token usage, workspaces, commands, client settlement).
 - `cd android && ./build.sh` requires JDK 11+ (JDK 17+ recommended), Android SDK Platform 37 and Build-Tools 37+; it writes `DSH-Mobile.apk`.
 - The APK and a source archive are distributed through the repository; releases are created from tagged commits with the APK attached (`dist/DSH-Mobile.apk`).
 - Plugin index publishing is documented in [MARKET.md](MARKET.md). DSH currently has no built-in central official marketplace; a custom plugin index is hosted and shared as a URL.
