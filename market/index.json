@@ -54,12 +54,12 @@
       },
       "versions": [
         {
-          "version": "0.3.0",
-          "publishTimestamp": 1798767025,
+          "version": "0.3.1",
+          "publishTimestamp": 1798772412,
           "source": {
             "type": "git",
             "url": "https://github.com/nihongye/dsh-oss-mobile",
-            "commit": "2b94aed07008a6823b1b1526d768e8750a14a8e3",
+            "commit": "0888da2db36aa9ff7050c7be750d3c0f08d9a22c",
             "path": "dsh-oss-mobile"
           },
           "engines": {
