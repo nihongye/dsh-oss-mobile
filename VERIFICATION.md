@@ -8,19 +8,20 @@ This is a sanitized technical verification summary. It intentionally omits local
 
 ## Components
 
-- **Host bundle**: `dsh-oss-mobile` — DSH Web Host plugin with settings page (`OSS Mobile Bridge`), pairing link/QR, bridge runtime, STS/OSS transport, per-computer `pcName` profile and audit RoleSessionName, timeline projection (errors, retries, approvals, tool failures, parent subagent notices), subagent catalog metadata with lazy child payloads, per-session subagent listing/continuation controls, approvals/questions with a top-level pending list, queue and live-phase publication, latest-activity session ordering fields, and new-session Workspace/model selection.
-- **Android app**: `android/` — a WebView activity that bundles the UI assets from `dsh-oss-mobile/pwa/public/` and targets Android API 37 (minSdk 24). It is the supported phone distribution; `pwa/bin.mjs` is a developer preview server only. Latest build: v1.11 (versionCode 12).
+- **Host bundle**: `dsh-oss-mobile` — DSH Web Host plugin with settings page (`OSS Mobile Bridge`), pairing link/QR, bridge runtime, STS/OSS transport, per-computer `pcName` profile and audit RoleSessionName, timeline projection (errors, retries, approvals, tool failures, parent subagent notices), subagent catalog metadata with lazy child payloads, per-session subagent listing/continuation controls, approvals/questions with a top-level pending list, queue and live-phase publication, latest-activity session ordering fields, artifact update-time metadata, and new-session Workspace/model selection.
+- **Android app**: `android/` — a WebView activity that bundles the UI assets from `dsh-oss-mobile/pwa/public/` and targets Android API 37 (minSdk 24). It is the supported phone distribution; `pwa/bin.mjs` is a developer preview server only. Latest build: v1.12 (versionCode 13).
 - **Provisioner**: `scripts/aliyun-oneclick.sh` — Aliyun Cloud Shell one-shot setup for the RAM user, role, policies, AccessKey, private Bucket and CORS; `--pc-name` creates per-computer identities/prefixes, and `--allowed-ip` optionally restricts `sts:AssumeRole`.
 - **Plugin index**: `market/index.json` — format-1 DSH custom plugin index for the Discover tab; `scripts/make-market-index.mjs` regenerates it from the package manifest and icon.
 
 ## Verified behavior
 
-1. **Unit tests**: 37 tests pass via `npm test`, covering:
+1. **Unit tests**: 38 tests pass via `npm test`, covering:
    - AES-256-GCM JSON/binary envelopes and AAD binding;
    - event-ordered timeline and aggregate process cards without leaking raw reasoning, tool arguments or tool results;
    - Assistant narration accompanying tool calls is preserved without leaking reasoning/tool arguments;
    - parent subagent `subagent-settled` and `agent-message` notices keep stop reason, sender id, safe summary/closing text and supported stop-reason normalization; subagent catalog/descriptor extraction keeps only safe discovery fields;
    - published subagent metadata includes direct children, root/parent linkage, timing, modes, external leaves and child pending titles; child conversation bodies are absent until `requestSession` marks the child requested, then uploaded with an ETag;
+   - artifact sync adds the host file's update time (`updatedAt`) while keeping the content-addressed artifact payload free of file bytes or extra descriptions;
    - text/JSON credential file parsing and one-click JSON import/backfill with dummy fixture data, including per-PC `pcName` normalization and `RoleSessionName` construction;
    - approval/question races (phone answer wins, pushes one resolution and settles the local pending UI), including races where the local chain has no answerer (`unavailable`/`NO_PROVIDER`) and must keep waiting for the phone;
    - resolved approval records, tool failure metadata, model retry cards and terminal turn errors are projected without leaking tool payloads, and provider AUTH diagnostics are redacted;
@@ -44,7 +45,7 @@ This is a sanitized technical verification summary. It intentionally omits local
    - the bundle runs on DSH `0.4.0-rc.2` (current Host) and was previously verified on `0.4.0-rc.1` and `0.3.0-rc.4`;
    - `engines.dsh` is `>=0.3.0-0`, so DSH's semver check (with prereleases included) accepts 0.3.0 prereleases, 0.3.x, 0.4.x and newer;
    - DSH 0.1/0.2 are not officially supported or end-to-end verified. Static inspection of 0.1.7-rc.2 and 0.2.3-alpha.4 found the referenced service methods, but that is not a runtime guarantee.
-   - on the current Host, publish produced 23 root sessions and 63 subagent metadata rows; one root exposed 39 direct children, with child payload ETags absent until requested. A phone-style `requestSession` command caused the Host to upload the requested child payload and publish its ETag within about 2 seconds, and recorded a successful command result.
+   - on the current Host, publish produced 23 root sessions and 78 subagent metadata rows; one root exposed 54 direct children, with child payload ETags absent until requested. A phone-style `requestSession` command caused the Host to upload the requested child payload and publish its ETag within about 2 seconds, and recorded a successful command result. Artifact entries published file sizes and host file update times.
 
 4. **Phone UI** (bundled Android assets; rendering behaviors also checked in desktop Chromium at a mobile viewport):
    - pairing by pasted link and QR image; multiple device switching; reload retains pairing;
@@ -58,21 +59,23 @@ This is a sanitized technical verification summary. It intentionally omits local
    - parent-session subagent section with count/status/mode/timing/token badges, expandable group and lazy child loading; parent settled/relay notice cards expand and offer `打开子会话`; a continuable child view hides model/permission/attach controls, shows a text-only follow-up composer and Stop, and returns to the parent; one-shot/external entries are read-only or metadata-only;
    - pending approvals/questions come from the top-level index and are rendered in the session list, session view and new-session view, with the originating session named for cross-session requests;
    - artifact preview for images, text/Markdown/JSON/code and sandboxed HTML (no `allow-same-origin`), with 25%-step zoom controls (up to 400%), reset and two-finger pinch; HTML over 3 MiB shows an explicit unsupported notice; text previews truncate at 512 KiB with a notice; downloads are always complete;
+   - a fixed navigation bar above the composer offers `顶部`, a round/user-message jump sheet, and `产物`/`底部` jumps; the sheet lists each user round with time, excerpt, assistant count and process count, and selecting one scrolls that user message below the sticky header and briefly highlights it; artifact rows stay single-line (58px high) and show `size · 更新 HH:mm` with the full timestamp in the title;
    - composer is persistent and outside the content render root; background polling uses a content signature so focus, text and DOM identity survive updates;
    - preview DOM survives background polling and can be closed/reopened.
    - a headless Chromium harness loaded the updated mobile source with synthetic state and verified rendering of error, retry, AUTH-redaction, approval-record, tool-failure and global pending cards in session/list/new-session views with no page errors.
    - a second Chromium harness used the real encrypted index/session fixtures through mocked OSS endpoints and verified: default latest-activity ordering, list/grouped toggle, a parent with 39 rendered direct subagent rows, expandable parent notice, `requestSession` then on-demand child timeline load, child follow-up command payload, back-to-parent navigation, and a new-session Workspace/model command payload; no page errors.
+   - a third Chromium harness used the current real session (80 user rounds and two APK artifacts) and verified: the navigation bar sits above the composer, `顶部` returns to scrollY 0, `产物` places the artifact section above the navigation bar, the round sheet lists all 80 rounds, jumping to round 40 scrolls the user message below the sticky header, and both artifact rows show size plus update time at the unchanged 58px row height; no page errors.
 
 5. **Android shell**:
    - targets API 37 (minSdk 24), installs and launches on an Android 17 device;
-   - v1.11 (versionCode 12 / versionName 1.11) was built from the updated assets; `aapt2` metadata and bundled `app.js`/`styles.css` hashes match the current sources; its signing certificate SHA-256 matches v1.10 (`e98c1ecd407a2dc9243b421d789e5952ed9417e4476ed0c0f5caa1af736742a4`), and no Android device was attached for an install test of this build;
+   - v1.12 (versionCode 13 / versionName 1.12) was built from the updated assets; `aapt2` metadata and bundled `app.js`/`styles.css` hashes match the current sources; its signing certificate SHA-256 matches v1.10 (`e98c1ecd407a2dc9243b421d789e5952ed9417e4476ed0c0f5caa1af736742a4`), and no Android device was attached for an install test of this build;
    - loads bundled assets from the virtual HTTPS origin `https://appassets.local`, avoiding dependency on any host web server;
    - edge-to-edge insets handled; file picker and artifact download bridge verified structurally;
    - asset responses are non-cacheable at the WebView layer so an APK update brings the latest UI assets.
 
 6. **Plugin index**:
    - `market/index.json` is validated with DSH's `@deepseek-ai/dsh-plugin-market-index` parser and install-target API; the icon is an inline SVG data URL and the version source is a pinned Git commit;
-   - the Git install spec derived from the index was installed with pnpm 12.23 in a clean temporary project, yielding `dsh-oss-mobile` 0.3.0 with the packaged detail docs and Chinese README;
+   - the Git install spec derived from the index was installed with pnpm 12.23 in a clean temporary project, yielding `dsh-oss-mobile` 0.3.1 with the packaged detail docs and Chinese README;
    - the index URL is served from GitHub raw over HTTPS with HTTP 200; adding the index in a DSH Discover tab and installing through that UI is left as a manual user step and has not been exercised end-to-end in this verification.
 
 ## Not verified / limitations

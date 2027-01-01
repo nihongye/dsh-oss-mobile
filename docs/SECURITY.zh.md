@@ -2,7 +2,7 @@
 
 [English](SECURITY.md) | 中文
 
-本文说明 DSH OSS Mobile 的安全设计与威胁模型，覆盖当前实现（插件 0.3.0 / Android App 1.11）。它是设计文档，不是正式的第三方安全审计。运行模型和数据流见 [ARCHITECTURE.zh.md](ARCHITECTURE.zh.md)；测试结果见 [VERIFICATION.zh.md](../VERIFICATION.zh.md)。
+本文说明 DSH OSS Mobile 的安全设计与威胁模型，覆盖当前实现（插件 0.3.1 / Android App 1.12）。它是设计文档，不是正式的第三方安全审计。运行模型和数据流见 [ARCHITECTURE.zh.md](ARCHITECTURE.zh.md)；测试结果见 [VERIFICATION.zh.md](../VERIFICATION.zh.md)。
 
 ## 1. 范围与假设
 
@@ -157,7 +157,7 @@ Host 只使用 AccessKey 调用 `sts:AssumeRole`；AccessKey 不会发送给手�
 - 聚合过程元数据：步骤数/工具调用数/思考统计、耗时、工具名、工具失败代码和面向用户的原因。
 - 已处理的审批记录：工具名称、面向用户的原因和结果。
 - 模型重试卡片和终止回合错误消息/代码；提供方 AUTH 诊断会被脱敏。
-- 通过 `present` 展示的产物、文件上传、命令、审批/问答及其回答。
+- 通过 `present` 展示的产物（包括名称、大小、MIME 类型和宿主文件更新时间）、文件上传、命令、审批/问答及其回答。
 - 子智能体目录元数据（父/根关联、模式、标签/名称、创建/更新时间、状态、耗时和 Token 用量）、父会话完成/消息通知，以及仅当手机打开某子会话后才上传的子会话时间线。
 
 不上传到手机/OSS 的内容：

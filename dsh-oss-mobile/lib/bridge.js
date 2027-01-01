@@ -1142,7 +1142,12 @@ export class Bridge {
         seen.add(id)
         const name = baseName(hostPath)
         const mime = guessMime(name)
-        const entry = { id, name, size: bytes.length, mime }
+        let updatedAt
+        try {
+          const local = fs.statSync(hostPath)
+          if (Number.isFinite(local.mtimeMs)) updatedAt = local.mtimeMs
+        } catch { /* remote/virtual paths fall back to no timestamp */ }
+        const entry = { id, name, size: bytes.length, mime, ...(updatedAt ? { updatedAt } : {}) }
         const key = `${runtime.settings.effective.effectivePrefix}artifacts/${id}`
         let exists = runtime.artifacts.has(id)
         if (!exists) {

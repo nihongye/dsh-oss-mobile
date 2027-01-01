@@ -34,6 +34,7 @@ const state = {
   questionDrafts: new Map(),
   answerBusy: new Set(),
   showDeviceSheet: false,
+  showRoundsSheet: false,
   pairInput: '',
   error: null,
   connected: null,
@@ -781,6 +782,7 @@ async function adoptPairing(pairing) {
   state.credsExpiresAt = result.expiresAt
   state.meta = result.meta
   state.showDeviceSheet = false
+  state.showRoundsSheet = false
   state.pairInput = ''
   try { history.replaceState(null, '', location.pathname + location.search) } catch { /* ignore */ }
   render()
@@ -1551,6 +1553,7 @@ function renderArtifactPreview() {
 
 function openNewSession() {
   state.composerPicker = null
+  state.showRoundsSheet = false
   state.view = 'new'
   state.activeSessionId = null
   state.pendingNewSessionId = null
@@ -1578,6 +1581,7 @@ async function requestSubagentSession(sessionId) {
 
 function showSession(id) {
   state.composerPicker = null
+  state.showRoundsSheet = false
   state.activeSessionId = id
   state.view = 'session'
   state.forceScrollBottom = true
@@ -1631,6 +1635,7 @@ function backFromSession() {
 
 function backToList() {
   state.composerPicker = null
+  state.showRoundsSheet = false
   state.view = 'list'
   state.activeSessionId = null
   state.pendingNewSessionId = null
@@ -2474,11 +2479,14 @@ function renderArtifacts(artifacts) {
     return true
   })
   if (unique.length === 0) return null
-  return h('div', { class: 'artifacts' },
+  return h('div', { class: 'artifacts', id: 'artifacts-section' },
     h('div', { class: 'small', style: { fontWeight: 600 } }, '产物'),
     ...unique.map(artifact => {
       const kind = artifactKind(artifact)
       const label = artifact.name || artifact.id
+      const updated = Number.isFinite(artifact.updatedAt) ? artifact.updatedAt : 0
+      const updatedText = updated ? fmtArtifactTime(updated) : ''
+      const metaText = [fmtBytes(artifact.size), updatedText ? `更新 ${updatedText}` : ''].filter(Boolean).join(' · ')
       const nameNode = kind
         ? h('button', {
             type: 'button', class: 'a-name a-name-button',
@@ -2487,7 +2495,10 @@ function renderArtifacts(artifacts) {
         : h('div', { class: 'a-name' }, label)
       return h('div', { class: 'artifact-row', key: artifact.id },
         nameNode,
-        h('div', { class: 'a-size' }, fmtBytes(artifact.size)),
+        h('div', {
+          class: 'a-size',
+          ...(updated ? { title: `更新时间：${fmtTime(updated)}` } : {}),
+        }, metaText),
         kind ? h('button', { type: 'button', class: 'chip-btn', onClick: () => { void openArtifactPreview(artifact) } }, '预览') : null,
         h('button', { type: 'button', class: 'chip-btn', onClick: () => { void downloadArtifact(artifact) } }, '下载'),
       )
@@ -2831,6 +2842,7 @@ function updateComposerAttachments() {
       state.composerFiles.splice(index, 1)
       updateComposerAttachments()
       updateSendButton()
+      syncBottomLayout()
     })
     chip.appendChild(remove)
     composer.attach.appendChild(chip)
@@ -2855,6 +2867,7 @@ function ensureComposer() {
     resizeComposerTextarea(event.target)
     updateSlashMenu()
     updateSendButton()
+    syncBottomLayout()
   })
   textarea.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && window.matchMedia?.('(min-width: 700px)').matches) {
@@ -2871,6 +2884,7 @@ function ensureComposer() {
         state.composerFiles = [...state.composerFiles, ...picked]
         updateComposerAttachments()
         updateSendButton()
+        syncBottomLayout()
       }
     },
   })
@@ -2925,6 +2939,7 @@ function updateComposer(meta) {
   if (!meta) {
     current.rootEl.style.display = 'none'
     current.slashMenu.hidden = true
+    syncBottomLayout()
     return
   }
   current.rootEl.style.display = ''
@@ -2970,6 +2985,7 @@ function updateComposer(meta) {
   updateComposerAttachments()
   updateSendButton()
   updateSlashMenu()
+  syncBottomLayout()
 }
 
 
@@ -3145,6 +3161,202 @@ function renderSubagentsSection(index, parentId, children) {
   )
 }
 
+function timelineAnchorSeq(item) {
+  if (Number.isFinite(item?.seq)) return item.seq
+  if (Number.isFinite(item?.startSeq)) return item.startSeq
+  if (Number.isFinite(item?.endSeq)) return item.endSeq
+  return null
+}
+
+function buildTimelineRounds(items) {
+  const rounds = []
+  let current = null
+  let roundNumber = 0
+  for (const item of items || []) {
+    if (!item) continue
+    const anchorSeq = timelineAnchorSeq(item)
+    if (item.type === 'user') {
+      roundNumber += 1
+      current = {
+        id: `round-${item.seq ?? rounds.length}`,
+        anchorSeq,
+        number: roundNumber,
+        leading: false,
+        time: item.time,
+        text: typeof item.text === 'string' ? item.text : '',
+        files: Array.isArray(item.files) ? item.files : [],
+        assistantCount: 0,
+        processCount: 0,
+        itemCount: 1,
+      }
+      rounds.push(current)
+      continue
+    }
+    if (!current) {
+      current = {
+        id: `round-start-${anchorSeq ?? rounds.length}`,
+        anchorSeq,
+        number: null,
+        leading: true,
+        time: item.time,
+        text: '',
+        files: [],
+        assistantCount: 0,
+        processCount: 0,
+        itemCount: 0,
+      }
+      rounds.push(current)
+    } else if (current.anchorSeq === null && anchorSeq !== null) {
+      current.anchorSeq = anchorSeq
+    }
+    current.itemCount += 1
+    if (item.type === 'assistant') current.assistantCount += 1
+    if (item.type === 'process') current.processCount += 1
+  }
+  return rounds
+}
+
+function compactLine(text, max = 100) {
+  const compact = String(text || '').replace(/\s+/g, ' ').trim()
+  if (!compact) return ''
+  const chars = [...compact]
+  return chars.length > max ? `${chars.slice(0, max).join('')}…` : compact
+}
+
+function roundSnippet(round) {
+  if (round.text) return compactLine(round.text, 100)
+  if (round.files.length > 0) {
+    const names = round.files
+      .map(file => file?.name || (file?.type === 'image' ? '图片' : '文件'))
+      .join('、')
+    return compactLine(`附件：${names}`, 100)
+  }
+  return round.leading ? '会话开始' : '（无文本消息）'
+}
+
+function fmtArtifactTime(value) {
+  const number = Number(value)
+  if (!Number.isFinite(number) || number <= 0) return ''
+  const date = new Date(number)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (part) => String(part).padStart(2, '0')
+  const hm = `${pad(date.getHours())}:${pad(date.getMinutes())}`
+  const now = new Date()
+  if (date.getFullYear() === now.getFullYear()
+    && date.getMonth() === now.getMonth()
+    && date.getDate() === now.getDate()) return hm
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${hm}`
+  }
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+function stickyHeaderOffset() {
+  const sticky = document.querySelector('.session-head-sticky')
+  return sticky ? sticky.getBoundingClientRect().height : 0
+}
+
+function scrollToSessionNode(node) {
+  if (!node) return
+  const top = node.getBoundingClientRect().top + window.scrollY - stickyHeaderOffset() - 10
+  window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+  node.classList.add('jump-highlight')
+  setTimeout(() => node.classList.remove('jump-highlight'), 1800)
+}
+
+function jumpToTop() {
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
+function jumpToArtifacts() {
+  const target = document.getElementById('artifacts-section')
+  if (target) scrollToSessionNode(target)
+  else window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' })
+}
+
+function openRoundsSheet() {
+  state.showRoundsSheet = true
+  render()
+}
+
+function closeRoundsSheet() {
+  if (!state.showRoundsSheet) return
+  state.showRoundsSheet = false
+  render()
+}
+
+function jumpToRound(round) {
+  state.showRoundsSheet = false
+  render()
+  requestAnimationFrame(() => {
+    const target = Number.isFinite(round?.anchorSeq)
+      ? document.getElementById(`timeline-seq-${round.anchorSeq}`)
+      : null
+    if (target) scrollToSessionNode(target)
+    else jumpToTop()
+  })
+}
+
+function renderRoundsSheet() {
+  const meta = state.activeSessionId ? findSessionMeta(state.activeSessionId) : null
+  const data = meta ? state.sessions.get(meta.id)?.data : null
+  const rounds = buildTimelineRounds(Array.isArray(data?.items) ? data.items : [])
+  const body = []
+  if (rounds.length === 0) {
+    body.push(h('div', { class: 'picker-empty' }, '当前会话还没有可跳转的用户消息。'))
+  } else {
+    body.push(h('div', { class: 'rounds-hint small' }, '点击任意一轮跳转到该用户消息，查看后面的 Agent 回复。'))
+    body.push(h('div', { class: 'rounds-list' }, ...rounds.map(round => {
+      const metaParts = [fmtTime(round.time)]
+      if (round.assistantCount > 0) metaParts.push(`助手 ${round.assistantCount} 条`)
+      if (round.processCount > 0) metaParts.push(`过程 ${round.processCount}`)
+      return h('button', {
+        type: 'button', class: `round-row${round.leading ? ' leading' : ''}`, key: round.id,
+        title: roundSnippet(round), onClick: () => jumpToRound(round),
+      },
+        h('span', { class: 'round-index' }, round.leading ? '开始' : `第 ${round.number} 轮`),
+        h('span', { class: 'round-main' },
+          h('span', { class: 'round-text' }, roundSnippet(round)),
+          h('span', { class: 'round-meta small' }, metaParts.join(' · ')),
+        ),
+      )
+    })))
+  }
+  return h('div', {
+    class: 'sheet-backdrop rounds-backdrop',
+    onClick: (event) => { if (event.target === event.currentTarget) closeRoundsSheet() },
+  },
+    h('div', { class: 'sheet rounds-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'rounds-sheet-title' },
+      h('div', { class: 'sheet-head' },
+        h('h2', { id: 'rounds-sheet-title' }, '跳转到轮次 / 用户消息'),
+        h('button', { type: 'button', class: 'chip-btn', onClick: closeRoundsSheet }, '关闭'),
+      ),
+      h('div', { class: 'picker-body rounds-body' }, ...body),
+    ),
+  )
+}
+
+function renderSessionNav(meta, data, hasArtifacts) {
+  if (!data) return null
+  const rounds = buildTimelineRounds(Array.isArray(data.items) ? data.items : [])
+  if (rounds.length === 0 && !hasArtifacts) return null
+  return h('nav', { class: 'session-nav', 'aria-label': '会话跳转' },
+    h('button', {
+      type: 'button', id: 'nav-top', class: 'nav-btn', title: '回到会话顶部',
+      onClick: jumpToTop,
+    }, '↑ 顶部'),
+    h('button', {
+      type: 'button', id: 'nav-rounds', class: 'nav-btn', title: '按轮次或用户消息跳转',
+      onClick: openRoundsSheet,
+    }, rounds.length > 0 ? `轮次 ${rounds.length}` : '轮次'),
+    h('button', {
+      type: 'button', id: 'nav-artifacts', class: 'nav-btn',
+      title: hasArtifacts ? '跳到产物区' : '跳到会话底部',
+      onClick: jumpToArtifacts,
+    }, hasArtifacts ? '↓ 产物' : '↓ 底部'),
+  )
+}
+
 function renderSessionView(index, meta, data) {
   const allPending = collectPending(index)
   const pending = [
@@ -3206,6 +3418,7 @@ function renderSessionView(index, meta, data) {
       )
     : null
 
+  const timelineItems = data && Array.isArray(data.items) ? data.items : []
   const timeline = h('div', { class: 'timeline' })
   if (!data) {
     const waitingText = meta.sessionEtag
@@ -3213,14 +3426,19 @@ function renderSessionView(index, meta, data) {
       : (isSubagent && meta.openable ? '正在请求电脑端同步子会话…' : '电脑端尚未同步这个会话的内容。')
     timeline.appendChild(h('div', { class: 'empty' }, waitingText))
   } else {
-    const items = Array.isArray(data.items) ? data.items : []
-    if (items.length === 0) timeline.appendChild(h('div', { class: 'empty' }, '暂无消息'))
-    for (const item of items) {
+    if (timelineItems.length === 0) timeline.appendChild(h('div', { class: 'empty' }, '暂无消息'))
+    for (const item of timelineItems) {
       const node = renderTimelineItem(item)
-      if (node) timeline.appendChild(node)
+      if (node) {
+        const anchor = timelineAnchorSeq(item)
+        if (anchor !== null) node.id = `timeline-seq-${anchor}`
+        timeline.appendChild(node)
+      }
     }
   }
-  const artifacts = renderArtifacts(meta.artifacts || data?.artifacts || [])
+  const artifactList = meta.artifacts || data?.artifacts || []
+  const artifacts = renderArtifacts(artifactList)
+  const nav = renderSessionNav(meta, data, Array.isArray(artifactList) && artifactList.length > 0)
   const readonlyNote = isSubagent && !meta.promptable
     ? h('div', { class: 'subagent-readonly-note' },
         meta.external
@@ -3238,6 +3456,7 @@ function renderSessionView(index, meta, data) {
       : null,
     timeline,
     artifacts,
+    nav,
     readonlyNote,
     renderQueue(meta),
     data ? null : h('div', { class: 'small', style: { padding: '0 2px 10px' } },
@@ -3450,6 +3669,24 @@ function updateSessionDynamic(meta) {
   if (time) time.textContent = relTime(meta.updatedAt)
 }
 
+function syncBottomLayout() {
+  const composerEl = document.getElementById('composer-el')
+  const composerHeight = composerEl && composerEl.style.display !== 'none'
+    ? composerEl.getBoundingClientRect().height
+    : 0
+  const composerValue = `${Math.round(composerHeight)}px`
+  if (document.documentElement.style.getPropertyValue('--composer-height') !== composerValue) {
+    document.documentElement.style.setProperty('--composer-height', composerValue)
+  }
+  const navEl = document.querySelector('.session-nav')
+  const navHeight = navEl ? navEl.getBoundingClientRect().height + 12 : 0
+  const reserve = Math.round(Math.max(20, composerHeight + navHeight + 20))
+  const reserveValue = `${reserve}px`
+  if (document.documentElement.style.getPropertyValue('--content-bottom-padding') !== reserveValue) {
+    document.documentElement.style.setProperty('--content-bottom-padding', reserveValue)
+  }
+}
+
 function ensureAppRegions(root) {
   let topbar = document.getElementById('topbar-root')
   let banner = document.getElementById('banner-root')
@@ -3519,6 +3756,9 @@ function render(force = true) {
   }
   const sheetKey = JSON.stringify({
     device: state.showDeviceSheet === true,
+    rounds: state.showRoundsSheet
+      ? `${state.sessions.get(state.activeSessionId)?.etag || ''}:${state.sessions.get(state.activeSessionId)?.data?.items?.length || 0}`
+      : false,
     picker: state.composerPicker || null,
     preview: state.artifactPreview ? {
       id: state.artifactPreview.artifact.id,
@@ -3532,6 +3772,7 @@ function render(force = true) {
     regions.sheet.replaceChildren()
     const sheets = []
     if (state.showDeviceSheet) sheets.push(renderDeviceSheet())
+    if (state.showRoundsSheet) sheets.push(renderRoundsSheet())
     if (state.artifactPreview) sheets.push(renderArtifactPreview())
     if (state.composerPicker) {
       const picker = renderComposerPicker()
@@ -3553,6 +3794,7 @@ function render(force = true) {
   }
   updateComposer(composerMeta)
   updateSessionDynamic(composerMeta)
+  syncBottomLayout()
   if (rebuildContent) {
     if (state.forceScrollToPending) {
       state.forceScrollToPending = false
@@ -3625,6 +3867,10 @@ async function boot() {
     }
     if (event.key === 'Escape' && state.artifactPreview) {
       closeArtifactPreview()
+      return
+    }
+    if (event.key === 'Escape' && state.showRoundsSheet) {
+      closeRoundsSheet()
       return
     }
     if (event.key === 'Escape' && state.showDeviceSheet) {
