@@ -2,7 +2,7 @@
 
 [English](SECURITY.md) | 中文
 
-本文说明 DSH OSS Mobile 的安全设计与威胁模型，覆盖当前实现（插件 0.3.1 / Android App 1.12）。它是设计文档，不是正式的第三方安全审计。运行模型和数据流见 [ARCHITECTURE.zh.md](ARCHITECTURE.zh.md)；测试结果见 [VERIFICATION.zh.md](../VERIFICATION.zh.md)。
+本文说明 DSH OSS Mobile 的安全设计与威胁模型，覆盖当前实现（插件 0.3.2 / Android App 1.13）。它是设计文档，不是正式的第三方安全审计。运行模型和数据流见 [ARCHITECTURE.zh.md](ARCHITECTURE.zh.md)；测试结果见 [VERIFICATION.zh.md](../VERIFICATION.zh.md)。
 
 ## 1. 范围与假设
 
@@ -145,6 +145,7 @@ Host 只使用 AccessKey 调用 `sts:AssumeRole`；AccessKey 不会发送给手�
 - UI 资源打包进 APK，并从虚拟 HTTPS 来源 `https://appassets.local` 提供；WebView 缓存被禁用，资源响应使用 no-store 头，因此更新 APK 会替换 UI。
 - App 使用 Android 文件选择器选择二维码图片和附件；没有实现 App 内实时摄像头扫码器。
 - 产物下载使用 Android 下载桥（现代 Android 使用 MediaStore）。预览在 App 内生成；HTML 产物在没有同源权限的沙箱中渲染。
+- 数学公式渲染资源随 App 打包（KaTeX JS、CSS 和 WOFF2 字体），可离线工作。KaTeX 使用不信任输入的信任策略（`trust: false`），公式文本不会发送给任何 CDN 或渲染服务。
 - 配对信息和缓存的 STS 位于 App 的 WebView 存储中，由手机 App 沙箱和系统锁保护，没有硬件密钥库绑定；被 root/入侵的手机或未锁定的备份副本可能泄露这些信息。
 - APK 使用保存在仓库之外的本地调试密钥签名，通过仓库/GitHub Releases 分发；没有应用商店生产签名密钥。用户应验证来源及 APK 哈希/签名；本地密钥库丢失或泄露会影响更新真实性。
 - 产物 HTML 沙箱阻止脚本访问 App 存储/配对密钥，但产物脚本仍可发网络请求和运行 JavaScript。未知产物应视为不可信内容。

@@ -9,7 +9,7 @@ This is a sanitized technical verification summary. It intentionally omits local
 ## Components
 
 - **Host bundle**: `dsh-oss-mobile` — DSH Web Host plugin with settings page (`OSS Mobile Bridge`), pairing link/QR, bridge runtime, STS/OSS transport, per-computer `pcName` profile and audit RoleSessionName, timeline projection (errors, retries, approvals, tool failures, parent subagent notices), subagent catalog metadata with lazy child payloads, per-session subagent listing/continuation controls, approvals/questions with a top-level pending list, queue and live-phase publication, latest-activity session ordering fields, artifact update-time metadata, and new-session Workspace/model selection.
-- **Android app**: `android/` — a WebView activity that bundles the UI assets from `dsh-oss-mobile/pwa/public/` and targets Android API 37 (minSdk 24). It is the supported phone distribution; `pwa/bin.mjs` is a developer preview server only. Latest build: v1.12 (versionCode 13).
+- **Android app**: `android/` — a WebView activity that bundles the UI assets from `dsh-oss-mobile/pwa/public/` and targets Android API 37 (minSdk 24). It is the supported phone distribution; `pwa/bin.mjs` is a developer preview server only. Latest build: v1.13 (versionCode 14).
 - **Provisioner**: `scripts/aliyun-oneclick.sh` — Aliyun Cloud Shell one-shot setup for the RAM user, role, policies, AccessKey, private Bucket and CORS; `--pc-name` creates per-computer identities/prefixes, and `--allowed-ip` optionally restricts `sts:AssumeRole`.
 - **Plugin index**: `market/index.json` — format-1 DSH custom plugin index for the Discover tab; `scripts/make-market-index.mjs` regenerates it from the package manifest and icon.
 
@@ -59,23 +59,25 @@ This is a sanitized technical verification summary. It intentionally omits local
    - parent-session subagent section with count/status/mode/timing/token badges, expandable group and lazy child loading; parent settled/relay notice cards expand and offer `打开子会话`; a continuable child view hides model/permission/attach controls, shows a text-only follow-up composer and Stop, and returns to the parent; one-shot/external entries are read-only or metadata-only;
    - pending approvals/questions come from the top-level index and are rendered in the session list, session view and new-session view, with the originating session named for cross-session requests;
    - artifact preview for images, text/Markdown/JSON/code and sandboxed HTML (no `allow-same-origin`), with 25%-step zoom controls (up to 400%), reset and two-finger pinch; HTML over 3 MiB shows an explicit unsupported notice; text previews truncate at 512 KiB with a notice; downloads are always complete;
+   - offline LaTeX math via bundled KaTeX 0.18.7: inline `\(...\)`/`$...$`, display `\[...\]`/`$$...$$`, fenced `math` blocks and `equation`/`align`/`gather` environments; `\Sha`/`\Br` macros, bare-`#` escaping, currency/code-span exclusion, and lazy `IntersectionObserver` rendering (800px margin);
    - a fixed navigation bar above the composer offers `顶部`, a round/user-message jump sheet, and `产物`/`底部` jumps; the sheet lists each user round with time, excerpt, assistant count and process count, and selecting one scrolls that user message below the sticky header and briefly highlights it; artifact rows stay single-line (58px high) and show `size · 更新 HH:mm` with the full timestamp in the title;
    - composer is persistent and outside the content render root; background polling uses a content signature so focus, text and DOM identity survive updates;
    - preview DOM survives background polling and can be closed/reopened.
    - a headless Chromium harness loaded the updated mobile source with synthetic state and verified rendering of error, retry, AUTH-redaction, approval-record, tool-failure and global pending cards in session/list/new-session views with no page errors.
    - a second Chromium harness used the real encrypted index/session fixtures through mocked OSS endpoints and verified: default latest-activity ordering, list/grouped toggle, a parent with 39 rendered direct subagent rows, expandable parent notice, `requestSession` then on-demand child timeline load, child follow-up command payload, back-to-parent navigation, and a new-session Workspace/model command payload; no page errors.
    - a third Chromium harness used the current real session (80 user rounds and two APK artifacts) and verified: the navigation bar sits above the composer, `顶部` returns to scrollY 0, `产物` places the artifact section above the navigation bar, the round sheet lists all 80 rounds, jumping to round 40 scrolls the user message below the sticky header, and both artifact rows show size plus update time at the unchanged 58px row height; no page errors.
+   - a fourth Chromium harness opened the real “recent major math theory breakthrough” session: the page parser recognized all 3522 inline and 120 display formulas, opened with 11 formulas rendered near the bottom and 3631 pending, then jumping to a middle round rendered 649 KaTeX formulas with 0 fallbacks and the `\Sha` glyph present. A synthetic fixture verified `\(...\)`, `$...$`, `\[...\]`, `$$...$$`, fenced math, `align*`/`equation*`, table/list math, bare-`#`/`\Sha`/`\Br`, literal currency `$5 and $10`, escaped `\$20`, and code-span `\(x\)`; all 9 formulas rendered, 0 fallbacks, and no page errors.
 
 5. **Android shell**:
    - targets API 37 (minSdk 24), installs and launches on an Android 17 device;
-   - v1.12 (versionCode 13 / versionName 1.12) was built from the updated assets; `aapt2` metadata and bundled `app.js`/`styles.css` hashes match the current sources; its signing certificate SHA-256 matches v1.10 (`e98c1ecd407a2dc9243b421d789e5952ed9417e4476ed0c0f5caa1af736742a4`), and no Android device was attached for an install test of this build;
+   - v1.13 (versionCode 14 / versionName 1.13) was built from the updated assets; `aapt2` metadata and bundled `app.js`/`styles.css`/KaTeX hashes match the current sources; its signing certificate SHA-256 matches v1.10 (`e98c1ecd407a2dc9243b421d789e5952ed9417e4476ed0c0f5caa1af736742a4`), and no Android device was attached for an install test of this build;
    - loads bundled assets from the virtual HTTPS origin `https://appassets.local`, avoiding dependency on any host web server;
    - edge-to-edge insets handled; file picker and artifact download bridge verified structurally;
    - asset responses are non-cacheable at the WebView layer so an APK update brings the latest UI assets.
 
 6. **Plugin index**:
    - `market/index.json` is validated with DSH's `@deepseek-ai/dsh-plugin-market-index` parser and install-target API; the icon is an inline SVG data URL and the version source is a pinned Git commit;
-   - the Git install spec derived from the index was installed with pnpm 12.23 in a clean temporary project, yielding `dsh-oss-mobile` 0.3.1 with the packaged detail docs and Chinese README;
+   - the Git install spec derived from the index was installed with pnpm 12.23 in a clean temporary project, yielding `dsh-oss-mobile` 0.3.2 with the packaged detail docs and Chinese README;
    - the index URL is served from GitHub raw over HTTPS with HTTP 200; adding the index in a DSH Discover tab and installing through that UI is left as a manual user step and has not been exercised end-to-end in this verification.
 
 ## Not verified / limitations
@@ -88,4 +90,5 @@ This is a sanitized technical verification summary. It intentionally omits local
 - Bucket CORS must pre-exist; the wizard tests it but does not modify bucket policy.
 - Goal editing, arbitrary queue edits/removal, and forking are intentionally not exposed on the phone.
 - Subagent metadata is capped at 60 per root and 200 total rows; child conversation bodies are loaded only after the phone opens them. Child model/permission changes, attachments, queue steering and external task opening are not exposed; a continuable child's root session is restored by the Host before a follow-up prompt.
+- KaTeX supports common LaTeX math but not every package/environment (for example `multline` or `eqnarray`); rejected formulas fall back to literal TeX rather than being dropped. Very long math messages are rendered lazily, so off-screen formulas remain raw TeX until they approach the viewport.
 - Android builds need a local Android SDK and JDK; the APK is distributed in `dist/DSH-Mobile.apk` and via GitHub Releases, not through npm.

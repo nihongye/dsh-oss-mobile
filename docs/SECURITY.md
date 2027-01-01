@@ -2,7 +2,7 @@
 
 English | [中文](SECURITY.zh.md)
 
-This document describes the security design and threat model of DSH OSS Mobile. It covers the current implementation (plugin 0.3.1 / Android app 1.12). It is a design document, not a formal third-party audit. For the operating model and data flow see [ARCHITECTURE.md](ARCHITECTURE.md); for test results see [VERIFICATION.md](../VERIFICATION.md).
+This document describes the security design and threat model of DSH OSS Mobile. It covers the current implementation (plugin 0.3.2 / Android app 1.13). It is a design document, not a formal third-party audit. For the operating model and data flow see [ARCHITECTURE.md](ARCHITECTURE.md); for test results see [VERIFICATION.md](../VERIFICATION.md).
 
 ## 1. Scope and assumptions
 
@@ -145,6 +145,7 @@ Object layout for one device:
 - UI assets are bundled into the APK and served from the virtual HTTPS origin `https://appassets.local`; WebView caching is disabled and asset responses use no-store headers, so an APK update replaces the UI.
 - The app uses Android's file picker for QR images and attachments; it does not implement an in-app live camera QR scanner.
 - Artifact downloads use the Android download bridge (MediaStore on modern Android). Previews are generated in the app; HTML artifacts are sandboxed without same-origin access.
+- Math formula rendering is bundled (KaTeX JS, CSS and WOFF2 fonts) and works offline. KaTeX runs with its untrusted-input trust policy (`trust: false`), and formula text is not sent to any CDN or rendering service.
 - Pairings and cached STS data live in the app's WebView storage. They are protected by the phone's app sandbox and OS lock, not by a hardware-backed keystore; a rooted/compromised phone or an unlocked, backed-up copy can expose them.
 - The APK is signed with a local debug key stored outside the repository and distributed through the repository/GitHub Releases. There is no Play Store production signing key. Users should verify the source and APK hash/signature; losing or leaking the local keystore affects update authenticity.
 - The app's artifact HTML sandbox prevents script access to app storage/pairing keys, but artifact scripts can still make network requests and run JavaScript. Treat unknown artifacts as untrusted content.

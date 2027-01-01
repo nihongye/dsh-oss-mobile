@@ -2158,48 +2158,362 @@ function splitTableRow(line) {
   return value.split('|').map(cell => cell.trim())
 }
 
+const MATH_MACROS = Object.freeze({
+  '\\Sha': '\\text{Ш}',
+  '\\Br': '\\operatorname{Br}',
+})
+const MATH_HTML_CACHE = new Map()
+const MATH_CACHE_LIMIT = 3000
+const INLINE_LINK_PATTERN = /^\[([^\]]+)\]\(([^)\n]+)\)/
+const MARKDOWN_ESCAPABLE = new Set('\\`*_{}[]()#+-.!|$')
+const mathObserver = typeof IntersectionObserver === 'function'
+  ? new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue
+        renderMathElement(entry.target)
+        mathObserver.unobserve(entry.target)
+      }
+    }, { root: null, rootMargin: '800px 0px', threshold: 0 })
+  : null
+
+function normalizeMathTex(tex) {
+  // Bare '#' is a Markdown/LaTeX-prose slip rather than a macro argument; KaTeX
+  // rejects it, so render it as the literal # symbol.
+  return String(tex || '').replace(/(^|[^\\])#/g, '$1\\#')
+}
+
+function renderKatexHtml(tex, displayMode) {
+  const cacheKey = `${displayMode ? 'D' : 'I'}:${tex}`
+  if (MATH_HTML_CACHE.has(cacheKey)) return MATH_HTML_CACHE.get(cacheKey)
+  let html = null
+  const katex = globalThis.katex
+  if (katex && typeof katex.renderToString === 'function') {
+    try {
+      html = katex.renderToString(normalizeMathTex(tex), {
+        displayMode,
+        throwOnError: true,
+        strict: 'ignore',
+        trust: false,
+        output: 'html',
+        macros: { ...MATH_MACROS },
+      })
+    } catch {
+      html = null
+    }
+  }
+  if (MATH_HTML_CACHE.size >= MATH_CACHE_LIMIT) MATH_HTML_CACHE.clear()
+  MATH_HTML_CACHE.set(cacheKey, html)
+  return html
+}
+
+function renderMathElement(element) {
+  const data = element?.__math
+  if (!data || data.rendered) return false
+  data.rendered = true
+  element.classList.remove('math-pending')
+  const html = renderKatexHtml(data.tex, data.displayMode)
+  if (html !== null) {
+    element.innerHTML = html
+    return true
+  }
+  element.classList.add('math-fallback')
+  element.textContent = data.fallbackText
+  return true
+}
+
+function observePendingMath() {
+  if (!mathObserver) return
+  for (const element of document.querySelectorAll('.math-pending')) mathObserver.observe(element)
+}
+
+function appendMath(parent, tex, displayMode, fallbackText) {
+  const wrapper = document.createElement('span')
+  wrapper.className = `${displayMode ? 'math-display' : 'math-inline'} math-pending`
+  const fallback = fallbackText || (displayMode ? `\\[${tex}\\]` : `\\(${tex}\\)`)
+  wrapper.textContent = fallback
+  wrapper.__math = { tex, displayMode, fallbackText: fallback, rendered: false }
+  parent.appendChild(wrapper)
+  if (mathObserver) mathObserver.observe(wrapper)
+  else renderMathElement(wrapper)
+}
+
+function findBackslashMathClose(source, start, closeChar) {
+  let index = start
+  while (index < source.length) {
+    if (source[index] !== '\\') {
+      index += 1
+      continue
+    }
+    let end = index
+    while (end < source.length && source[end] === '\\') end += 1
+    const count = end - index
+    if (count % 2 === 1 && source[end] === closeChar) {
+      return { closeStart: end - 1, end: end + 1 }
+    }
+    index = end
+  }
+  return null
+}
+
+function dollarEscaped(source, index) {
+  let backslashes = 0
+  for (let cursor = index - 1; cursor >= 0 && source[cursor] === '\\'; cursor -= 1) backslashes += 1
+  return backslashes % 2 === 1
+}
+
+function findDoubleDollarClose(source, start) {
+  let index = start
+  while (index < source.length - 1) {
+    if (source[index] !== '$') {
+      index += 1
+      continue
+    }
+    if (dollarEscaped(source, index)) {
+      index += 1
+      continue
+    }
+    if (source[index + 1] === '$') {
+      if (source[index + 2] === '$') {
+        index += 3
+        continue
+      }
+      return { closeStart: index, end: index + 2 }
+    }
+    index += 1
+  }
+  return null
+}
+
+function findSingleDollarClose(source, start) {
+  let index = start
+  while (index < source.length) {
+    if (source[index] === '\n' || source[index] === '\r') return null
+    if (source[index] !== '$') {
+      index += 1
+      continue
+    }
+    if (dollarEscaped(source, index)) {
+      index += 1
+      continue
+    }
+    const previous = source[index - 1] || ''
+    const next = source[index + 1] || ''
+    if (index > start && !/\s/.test(previous) && next !== '$' && !/[A-Za-z0-9\\`]/.test(next)) {
+      return { closeStart: index, end: index + 1 }
+    }
+    index += 1
+  }
+  return null
+}
+
+function tryParseInlineMath(source, index) {
+  if (source[index] === '\\') {
+    const opener = source[index + 1]
+    if (opener !== '(' && opener !== '[') return null
+    if (index > 0 && source[index - 1] === '\\') return null
+    const close = findBackslashMathClose(source, index + 2, opener === '(' ? ')' : ']')
+    if (!close) return null
+    const tex = source.slice(index + 2, close.closeStart)
+    if (!tex.trim()) return null
+    return {
+      tex,
+      displayMode: opener === '[',
+      end: close.end,
+      raw: source.slice(index, close.end),
+    }
+  }
+  return null
+}
+
+function looksLikeDisplayMathStart(line) {
+  const trimmed = String(line || '').replace(/^\s+/, '')
+  return trimmed.startsWith('\\[')
+    || (trimmed.startsWith('$$') && !trimmed.startsWith('$$$'))
+    || /^\\begin\{(equation\*?|align\*?|gather\*?)\}/.test(trimmed)
+}
+
+function tryParseDisplayMath(lines, startIndex) {
+  const first = lines[startIndex]
+  if (typeof first !== 'string') return null
+  const leading = first.match(/^\s*/)[0]
+  const trimmed = first.slice(leading.length)
+  const envMatch = /^\\begin\{(equation\*?|align\*?|gather\*?)\}/.exec(trimmed)
+  const doubleDollar = trimmed.startsWith('$$') && !trimmed.startsWith('$$$')
+  const bracket = trimmed.startsWith('\\[')
+  if (!envMatch && !doubleDollar && !bracket) return null
+  // A display formula may contain line breaks, but not a blank line; stop at
+  // one so an unmatched opener cannot swallow the rest of the message.
+  let endLine = startIndex + 1
+  while (endLine < lines.length && !/^\s*$/.test(lines[endLine])) endLine += 1
+  const source = [trimmed, ...lines.slice(startIndex + 1, endLine)].join('\n')
+  const lineCount = (value) => value.split('\n').length
+  const restAfter = (end) => {
+    const lineEnd = source.indexOf('\n', end)
+    return source.slice(end, lineEnd === -1 ? source.length : lineEnd)
+  }
+  if (doubleDollar) {
+    const close = findDoubleDollarClose(source, 2)
+    if (!close || restAfter(close.end).trim() !== '') return null
+    const tex = source.slice(2, close.closeStart)
+    if (!tex.trim()) return null
+    return {
+      tex,
+      raw: source.slice(0, close.end),
+      endIndex: startIndex + lineCount(source.slice(0, close.end)),
+    }
+  }
+  if (bracket) {
+    const close = findBackslashMathClose(source, 2, ']')
+    if (!close || restAfter(close.end).trim() !== '') return null
+    const tex = source.slice(2, close.closeStart)
+    if (!tex.trim()) return null
+    return {
+      tex,
+      raw: source.slice(0, close.end),
+      endIndex: startIndex + lineCount(source.slice(0, close.end)),
+    }
+  }
+  const env = envMatch[1]
+  const openToken = `\\begin{${env}}`
+  const closeToken = `\\end{${env}}`
+  const closeAt = source.indexOf(closeToken, openToken.length)
+  if (closeAt === -1) return null
+  const end = closeAt + closeToken.length
+  if (restAfter(end).trim() !== '') return null
+  return {
+    tex: source.slice(0, end),
+    raw: source.slice(0, end),
+    endIndex: startIndex + lineCount(source.slice(0, end)),
+  }
+}
+
 function appendInlineMarkdown(parent, text) {
   const source = String(text || '')
-  const pattern = /(`[^`\n]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)\n]+\)|\*[^*\n]+\*)/g
-  let last = 0
-  let match
-  const appendText = (value) => {
-    if (value) parent.appendChild(document.createTextNode(value))
+  let index = 0
+  let buffer = ''
+  const flush = () => {
+    if (buffer) {
+      parent.appendChild(document.createTextNode(buffer))
+      buffer = ''
+    }
   }
-  while ((match = pattern.exec(source)) !== null) {
-    if (match.index > last) appendText(source.slice(last, match.index))
-    const token = match[0]
-    if (token.startsWith('`')) {
-      parent.appendChild(h('code', { class: 'md-inline' }, token.slice(1, -1)))
-    } else if (token.startsWith('**')) {
-      const strong = document.createElement('strong')
-      appendInlineMarkdown(strong, token.slice(2, -2))
-      parent.appendChild(strong)
-    } else if (token.startsWith('[')) {
-      const linkMatch = /^\[([^\]]+)\]\(([^)\n]+)\)$/.exec(token)
+  while (index < source.length) {
+    const char = source[index]
+    if (char === '`') {
+      const end = source.indexOf('`', index + 1)
+      const newline = source.indexOf('\n', index + 1)
+      if (end > index + 1 && (newline === -1 || end < newline)) {
+        flush()
+        parent.appendChild(h('code', { class: 'md-inline' }, source.slice(index + 1, end)))
+        index = end + 1
+        continue
+      }
+    }
+    if (char === '*' && source[index + 1] === '*') {
+      const end = source.indexOf('**', index + 2)
+      if (end > index + 2) {
+        flush()
+        const strong = document.createElement('strong')
+        appendInlineMarkdown(strong, source.slice(index + 2, end))
+        parent.appendChild(strong)
+        index = end + 2
+        continue
+      }
+    }
+    if (char === '*') {
+      const newline = source.indexOf('\n', index + 1)
+      const end = source.indexOf('*', index + 1)
+      if (end > index + 1 && (newline === -1 || end < newline)) {
+        flush()
+        const em = document.createElement('em')
+        appendInlineMarkdown(em, source.slice(index + 1, end))
+        parent.appendChild(em)
+        index = end + 1
+        continue
+      }
+    }
+    if (char === '[') {
+      const linkMatch = INLINE_LINK_PATTERN.exec(source.slice(index))
       if (linkMatch) {
+        flush()
         const label = linkMatch[1]
         const url = linkMatch[2].trim().replace(/^<|>$/g, '')
         if (/^https?:\/\//i.test(url)) {
-          const anchor = h('a', { class: 'md-link', href: url, target: '_blank', rel: 'noopener noreferrer' }, label)
-          parent.appendChild(anchor)
+          parent.appendChild(h('a', { class: 'md-link', href: url, target: '_blank', rel: 'noopener noreferrer' }, label))
         } else {
           parent.appendChild(document.createTextNode(label))
           parent.appendChild(h('span', { class: 'md-link-raw' }, ` (${url})`))
         }
-      } else {
-        appendText(token)
+        index += linkMatch[0].length
+        continue
       }
-    } else if (token.startsWith('*')) {
-      const em = document.createElement('em')
-      appendInlineMarkdown(em, token.slice(1, -1))
-      parent.appendChild(em)
-    } else {
-      appendText(token)
     }
-    last = pattern.lastIndex
+    if (char === '\\') {
+      const math = tryParseInlineMath(source, index)
+      if (math) {
+        flush()
+        appendMath(parent, math.tex, math.displayMode, math.raw)
+        index = math.end
+        continue
+      }
+      const next = source[index + 1]
+      const runEnd = (() => {
+        let cursor = index
+        while (source[cursor] === '\\') cursor += 1
+        return cursor
+      })()
+      if (runEnd - index === 1 && next && MARKDOWN_ESCAPABLE.has(next)) {
+        buffer += next
+        index += 2
+        continue
+      }
+      buffer += source.slice(index, runEnd)
+      index = runEnd
+      continue
+    }
+    if (char === '$') {
+      if (source[index + 1] === '$') {
+        if (source[index + 2] === '$') {
+          buffer += '$'
+          index += 1
+          continue
+        }
+        const close = findDoubleDollarClose(source, index + 2)
+        if (close) {
+          const tex = source.slice(index + 2, close.closeStart)
+          if (tex.trim()) {
+            flush()
+            appendMath(parent, tex, true, source.slice(index, close.end))
+            index = close.end
+            continue
+          }
+        }
+        buffer += '$$'
+        index += 2
+        continue
+      }
+      const previous = index > 0 ? source[index - 1] : ''
+      const next = source[index + 1] || ''
+      if (next && !/\s/.test(next) && !/[A-Za-z0-9\\`]/.test(previous)) {
+        const close = findSingleDollarClose(source, index + 1)
+        if (close) {
+          const tex = source.slice(index + 1, close.closeStart)
+          if (tex.trim()) {
+            flush()
+            appendMath(parent, tex, false, source.slice(index, close.end))
+            index = close.end
+            continue
+          }
+        }
+      }
+      buffer += '$'
+      index += 1
+      continue
+    }
+    buffer += char
+    index += 1
   }
-  if (last < source.length) appendText(source.slice(last))
+  flush()
 }
 
 function renderMarkdown(text) {
@@ -2213,6 +2527,8 @@ function renderMarkdown(text) {
     const line = lines[index]
     if (/^\s*$/.test(line)) { index += 1; continue }
     if (/^```/.test(line)) {
+      const fenceInfo = /^```(.*)$/.exec(line)
+      const fenceLang = fenceInfo ? fenceInfo[1].trim().toLowerCase() : ''
       const codeLines = []
       index += 1
       while (index < lines.length && !/^```/.test(lines[index])) {
@@ -2220,11 +2536,24 @@ function renderMarkdown(text) {
         index += 1
       }
       if (index < lines.length) index += 1
-      const pre = document.createElement('pre')
-      pre.className = 'md-code'
-      pre.appendChild(document.createElement('code')).textContent = codeLines.join('\n')
-      fragment.appendChild(pre)
+      const code = codeLines.join('\n')
+      if (fenceLang === 'math' || fenceLang === 'latex' || fenceLang === 'tex') {
+        appendMath(fragment, code, true, code)
+      } else {
+        const pre = document.createElement('pre')
+        pre.className = 'md-code'
+        pre.appendChild(document.createElement('code')).textContent = code
+        fragment.appendChild(pre)
+      }
       continue
+    }
+    if (looksLikeDisplayMathStart(line)) {
+      const displayMath = tryParseDisplayMath(lines, index)
+      if (displayMath) {
+        appendMath(fragment, displayMath.tex, true, displayMath.raw)
+        index = displayMath.endIndex
+        continue
+      }
     }
     const heading = /^(#{1,6})\s+(.*)$/.exec(line)
     if (heading) {
@@ -2311,7 +2640,9 @@ function renderMarkdown(text) {
     const paragraph = document.createElement('div')
     paragraph.className = 'md-p'
     const paragraphLines = []
-    while (index < lines.length && !/^\s*$/.test(lines[index]) && !isBlockStart(lines[index])) {
+    while (index < lines.length && !/^\s*$/.test(lines[index])) {
+      if (looksLikeDisplayMathStart(lines[index]) && tryParseDisplayMath(lines, index)) break
+      if (isBlockStart(lines[index])) break
       paragraphLines.push(lines[index])
       index += 1
     }
@@ -3750,6 +4081,7 @@ function render(force = true) {
   const backgroundKey = backgroundContentKey()
   const rebuildContent = force || backgroundKey === null || backgroundKey !== state.contentKey
   if (rebuildContent) {
+    if (mathObserver) mathObserver.disconnect()
     regions.content.replaceChildren()
     appendChildren(regions.content, [renderContent()])
     state.contentKey = backgroundContentKey()
@@ -3768,7 +4100,9 @@ function render(force = true) {
       unsupported: state.artifactPreview.unsupported === true,
     } : null,
   })
-  if (force || sheetKey !== state.sheetKey) {
+  const sheetChanged = force || sheetKey !== state.sheetKey
+  if (sheetChanged) {
+    if (mathObserver) mathObserver.disconnect()
     regions.sheet.replaceChildren()
     const sheets = []
     if (state.showDeviceSheet) sheets.push(renderDeviceSheet())
@@ -3781,6 +4115,7 @@ function render(force = true) {
     appendChildren(regions.sheet, sheets)
     state.sheetKey = sheetKey
   }
+  if (mathObserver && (rebuildContent || sheetChanged)) observePendingMath()
   let composerMeta = null
   if (currentPairing() && state.index) {
     if (state.view === 'new') {

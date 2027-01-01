@@ -9,7 +9,7 @@
 ## 组件
 
 - **Host 组合包**：`dsh-oss-mobile` — DSH Web Host 插件，提供设置页（`OSS 手机桥`）、配对链接/二维码、bridge 运行时、STS/OSS 传输、按电脑的 `pcName` 配置与审计 RoleSessionName、时间线投影（错误、重试、审批、工具失败、父会话子智能体通知）、子智能体目录元数据与按需子会话正文、会话内子智能体列表/续接控制、带顶层待处理列表的审批/问答、队列和实时阶段发布、最近活动排序字段、产物更新时间元数据，以及新建会话的工作区/模型选择。
-- **Android App**：`android/` — WebView Activity，打包 `dsh-oss-mobile/pwa/public/` 中的 UI 资源，目标 Android API 37（minSdk 24）。这是受支持的手机分发方式；`pwa/bin.mjs` 仅用于开发者预览。最新构建：v1.12（versionCode 13）。
+- **Android App**：`android/` — WebView Activity，打包 `dsh-oss-mobile/pwa/public/` 中的 UI 资源，目标 Android API 37（minSdk 24）。这是受支持的手机分发方式；`pwa/bin.mjs` 仅用于开发者预览。最新构建：v1.13（versionCode 14）。
 - **一键开通脚本**：`scripts/aliyun-oneclick.sh` — 在阿里云 Cloud Shell 一键创建 RAM 用户、角色、策略、AccessKey、私有 Bucket 和 CORS；`--pc-name` 创建按电脑的身份和前缀，`--allowed-ip` 可选限制 `sts:AssumeRole`。
 - **插件索引**：`market/index.json` — 用于「发现」标签页的 DSH 格式 1 自定义插件索引；`scripts/make-market-index.mjs` 根据包清单和图标重新生成。
 
@@ -59,23 +59,25 @@
    - 父会话子智能体区域显示数量/状态/模式/耗时/Token 徽章、可展开/收起并按需加载子会话；父会话完成/消息通知卡片可展开并提供 `打开子会话`；可继续子会话视图隐藏模型/权限/附件控件，显示纯文本后续输入区和停止，并可返回父会话；一次性/外部条目为只读或仅元数据；
    - 待处理审批/问答来自顶层 index，显示在会话列表、会话视图和新会话视图中；跨会话请求会标注所属会话；
    - 产物预览支持图片、文本/Markdown/JSON/代码和沙箱 HTML（无 `allow-same-origin`），支持 25% 步进缩放（最高 400%）、重置和双指缩放；超过 3 MiB 的 HTML 显示明确的“不支持预览”提示；文本预览在 512 KiB 处截断并提示；下载始终为完整文件；
+   - 使用打包的 KaTeX 0.18.7 离线渲染 LaTeX：行内 `\(...\)`/`$...$`、展示 `\[...\]`/`$$...$$`、fenced `math` 代码块和 `equation`/`align`/`gather` 环境；支持 `\Sha`/`\Br` 宏、转义裸 `#`、排除货币符号和代码段，并通过 `IntersectionObserver` 以 800px 边距懒渲染；
    - 输入区上方固定导航条提供 `顶部`、轮次/用户消息跳转面板和 `产物`/`底部` 跳转；面板列出每一轮的时间和摘要、助手条数和过程条数，点击后滚动到粘性标题下方的用户消息并短暂高亮；产物行保持单行（高 58px），显示 `大小 · 更新 HH:mm`，完整时间放在 title 属性中；
    - 输入区常驻且位于内容渲染根节点之外；后台轮询使用内容签名，因此焦点、文本和 DOM 节点身份在更新后得以保留；
    - 预览 DOM 在后台轮询期间保持，可关闭后重新打开。
    - 无头 Chromium 测试框架使用合成状态加载了更新后的移动端源码，验证了会话/列表/新会话视图中的错误、重试、AUTH 内容隐藏、审批记录、工具失败和全局待处理卡片，且没有页面错误。
    - 另一个 Chromium 测试框架通过模拟 OSS 端点使用真实加密 index/会话夹具，验证了：默认最近活动排序、最近更新/按分组切换、一个父会话下渲染 39 个直接子智能体、展开父会话通知、先 `requestSession` 再按需加载子会话时间线、子会话后续消息命令载荷、返回父会话导航，以及新建会话的工作区/模型命令载荷；无页面错误。
    - 第三个 Chromium 测试框架使用当前真实会话（80 个用户轮次和两个 APK 产物），验证了：导航条位于输入区上方，`顶部` 回到 scrollY 0，`产物` 将产物区放到导航条上方，轮次面板列出全部 80 轮，跳转到第 40 轮会把用户消息滚动到粘性标题下方，两个产物行仍以 58px 原高度显示大小和更新时间；无页面错误。
+   - 第四个 Chromium 测试框架打开了真实「近期重大数学理论突破」会话：页面解析器识别出全部 3522 个行内公式和 120 个展示公式，打开时只渲染视口附近的 11 个公式、其余 3631 个待渲染；跳转到中间轮次后渲染了 649 个 KaTeX 公式、0 个回退，并出现 `\Sha` 字形。合成夹具验证了 `\(...\)`、`$...$`、`\[...\]`、`$$...$$`、fenced math、`align*`/`equation*`、表格/列表公式、裸 `#`/`\Sha`/`\Br`、字面货币 `$5 and $10`、转义 `\$20` 和代码段 `\(x\)`；9 个公式全部渲染、0 回退、无页面错误。
 
 5. **Android 壳**：
    - 目标 API 37（minSdk 24），已在 Android 17 设备上安装并启动；
-   - 已使用更新后的资源构建 v1.12（versionCode 13 / versionName 1.12）；`aapt2` 包元数据和打包的 `app.js`/`styles.css` 哈希与当前源码一致；签名证书 SHA-256 与 v1.10 相同（`e98c1ecd407a2dc9243b421d789e5952ed9417e4476ed0c0f5caa1af736742a4`），但本次构建没有连接 Android 设备进行安装测试；
+   - 已使用更新后的资源构建 v1.13（versionCode 14 / versionName 1.13）；`aapt2` 包元数据和打包的 `app.js`/`styles.css`/KaTeX 哈希与当前源码一致；签名证书 SHA-256 与 v1.10 相同（`e98c1ecd407a2dc9243b421d789e5952ed9417e4476ed0c0f5caa1af736742a4`），但本次构建没有连接 Android 设备进行安装测试；
    - 从虚拟 HTTPS 源 `https://appassets.local` 加载打包资源，不依赖任何 Host Web 服务；
    - 处理 edge-to-edge 系统栏内边距；文件选择器和产物下载桥已完成结构验证；
    - WebView 层的资源响应禁用缓存，因此更新 APK 会立即加载最新 UI 资源。
 
 6. **插件索引**：
    - `market/index.json` 已使用 DSH 的 `@deepseek-ai/dsh-plugin-market-index` 解析器和安装目标 API 验证；图标为内联 SVG data URL，版本来源为固定提交的 Git；
-   - 从索引推导出的 Git 安装 spec 已使用 pnpm 12.23 在干净的临时项目中安装成功，得到包含详情文档和中文 README 的 `dsh-oss-mobile` 0.3.1；
+   - 从索引推导出的 Git 安装 spec 已使用 pnpm 12.23 在干净的临时项目中安装成功，得到包含详情文档和中文 README 的 `dsh-oss-mobile` 0.3.2；
    - 索引 URL 通过 HTTPS 从 GitHub raw 提供并返回 HTTP 200；在 DSH「发现」标签页中添加该索引源并经由 UI 安装属于用户手动步骤，本次验证未端到端执行。
 
 ## 未验证 / 限制
@@ -88,4 +90,5 @@
 - Bucket CORS 必须预先存在；向导只测试，不修改 Bucket 策略。
 - 手机端有意不提供目标编辑、任意队列编辑/删除和分叉。
 - 子智能体元数据每个根最多 60 条、总共最多 200 条；只有手机打开子会话后才加载正文。不开放子会话模型/权限切换、附件、队列转向或外部任务打开；可继续子会话的后续提示会由 Host 先恢复其根会话。
+- KaTeX 支持常见 LaTeX 数学语法，但不支持所有宏包/环境（例如 `multline` 或 `eqnarray`）；被拒绝的公式会回退显示原始 TeX，而不会丢失。超长数学消息按公式懒渲染，因此视口外的公式在接近视口前保持原始 TeX。
 - 构建 Android APK 需要本机 Android SDK 和 JDK；APK 通过 `dist/DSH-Mobile.apk` 和 GitHub Releases 分发，不通过 npm。

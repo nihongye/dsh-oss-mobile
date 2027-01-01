@@ -1132,6 +1132,36 @@ button.subagent-row { cursor: pointer; }
 .md-link { color: var(--brand); text-decoration: underline; word-break: break-all; }
 .md-link-raw { color: var(--muted); font-size: 0.9em; word-break: break-all; }
 
+/* KaTeX math */
+.math-display {
+  display: block;
+  margin: 6px 0;
+  padding: 2px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: normal;
+  -webkit-overflow-scrolling: touch;
+}
+.math-display .katex-display { margin: 0; }
+.math-display .katex { white-space: nowrap; }
+.math-inline {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: normal;
+  -webkit-overflow-scrolling: touch;
+}
+.math-inline .katex { white-space: nowrap; }
+.math-fallback {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.92em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
 .badge.queue { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, var(--border)); }
 .chip-btn.primary { background: var(--brand); border-color: var(--brand); color: var(--brand-text); font-weight: 600; }
 .queue-box {

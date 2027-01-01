@@ -1,6 +1,6 @@
 {
   "name": "dsh-oss-mobile",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": false,
   "description": "DSH OSS Mobile: an encrypted Aliyun OSS bridge from the DSH Web Host to the Android app.",
   "type": "module",

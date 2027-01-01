@@ -66,7 +66,7 @@ The phone never talks to the computer directly. It reads encrypted state from OS
 - `lib/credential.js` — credential file/text parsing, private state/credential storage, settings resolution, pairing-key rotation.
 - `lib/qr.js` / `lib/util.js` — QR SVG generation, MIME guessing, LAN helper utilities.
 - `client.js` — DSH Web Client settings page (`OSS Mobile Bridge`), one-click JSON import, pairing QR/link, connection tests, and local pending-card settlement poller.
-- `pwa/public/` — browser UI source bundled into the Android WebView assets (no separate build step).
+- `pwa/public/` — browser UI source bundled into the Android WebView assets (no separate build step); `pwa/public/vendor/katex/` contains the offline KaTeX 0.18.7 JS/CSS/fonts for math rendering.
 
 ### Android shell (`android/`)
 
@@ -188,6 +188,7 @@ All object payloads use AES-256-GCM. AAD binds the object to its logical identit
 - The list toolbar switches between `最近更新` and `按分组`; the new-session view exposes workspace/model option buttons that open selection sheets. The session view renders a collapsible subagent section with status/mode/timing badges; child views show their parent link, hide model/permission/attach controls, and show a text-only follow-up composer only for continuable children.
 - Parent subagent notices are collapsible cards with localized titles by stop reason; expanded content uses the same safe Markdown renderer and offers an `打开子会话` action when the sender is openable.
 - A fixed navigation bar above the persistent composer offers `顶部`, a round/user-message jump sheet, and `产物`/`底部` jumps. Rounds are derived from user timeline items and show a text excerpt, time, assistant count and process count; selecting one scrolls the user message below the sticky header and briefly highlights it. Artifact rows remain single-line and display size plus file update time inline (`更新 HH:mm`/date), with the full timestamp in the title attribute.
+- Markdown rendering uses bundled KaTeX 0.18.7 for inline `\(...\)`/`$...$`, display `\[...\]`/`$$...$$`, fenced `math`/`latex` blocks, and `equation`/`align`/`gather` environments. The parser avoids delimiters inside code spans/fences and currency dollars, adds `\Sha`/`\Br` macros, escapes bare `#` in math, and falls back to literal TeX if KaTeX still rejects a formula. KaTeX runs with untrusted-input defaults (`trust: false`) and HTML-only output to keep the phone DOM small; formulas are rendered lazily via `IntersectionObserver` with an 800px margin as they approach the viewport, so very long math sessions do not typeset thousands of formulas on open. KaTeX assets and all WOFF2 fonts ship in the APK; no CDN is contacted.
 - Artifact previews are a modal sheet with zoom controls (−/+/reset, 25% steps, up to 400%) and two-finger pinch for images/text/HTML. Preview DOM is not rebuilt by background polling.
 - Timeline error, retry and approval-record cards are rendered from timeline items. Pending approvals/questions from the top-level index are shown in the session list, session view and new-session view; requests belonging to another session are labelled with that session.
 - The offline/local render stack uses vanilla DOM helpers (`h`) without a framework; Markdown is rendered through a safe subset renderer using text nodes.
@@ -196,6 +197,7 @@ All object payloads use AES-256-GCM. AAD binds the object to its logical identit
 
 - Pairing key is the root of trust; OSS objects are encrypted before upload, and the Host does not rely on bucket privacy for confidentiality.
 - Tool arguments, tool result contents and raw reasoning text are not uploaded. Process cards may carry tool names, failure codes and user-facing failure reasons; approval history carries the user-facing tool name and reason. Subagent catalog metadata, parent settled/relay notices and requested child timelines follow the same rule. These are user-facing diagnostics, not raw tool result payloads.
+- Math rendering is fully local and offline: KaTeX JS/CSS/fonts are bundled in the APK, formulas are inserted through KaTeX with `trust: false`, and no formula content is sent to a rendering service or CDN.
 - Only `bootstrap.json` is public-read; its contents are ciphertext. An attacker with the ciphertext but no pairing key cannot recover STS credentials.
 - STS limits credential lifetime; the role/permission is scoped to the bucket/prefix. The generated setup script uses a temporary `AliyunOSSFullAccess` attachment only during provisioning and detaches it.
 - Per-PC provisioning isolates RAM users, roles, policies, AccessKeys and prefixes so one stolen AccessKey can be revoked independently; legacy mode shares one AccessKey. The Host records `pcName` and includes it in the AssumeRole session name for ActionTrail correlation.
@@ -210,6 +212,7 @@ All object payloads use AES-256-GCM. AAD binds the object to its logical identit
 - OSS request failures/network changes: UI keeps last known state, retries on the next poll, and shows error/toast states.
 - Command delivery is not exactly-once across Host crashes: a command is deleted after execution; if the Host crashes before deletion, a retry may repeat a non-idempotent action. Command results are bounded to 30 in `index.json`.
 - Only the newest 40 ordinary root sessions are synchronized; archived sessions are hidden. Subagent metadata is capped at 60 per root and 200 total rows, and child conversation payloads are loaded on demand. External task entries have no local child session; one-shot children are read-only; continuable children accept text-only follow-ups and Stop but not model/permission changes, attachments or queue steering.
+- KaTeX supports common LaTeX math but not every package/environment (for example `multline` or `eqnarray`); rejected formulas fall back to literal TeX rather than being dropped. Very long math messages are rendered lazily, so off-screen formulas remain raw TeX until they approach the viewport.
 - No in-app live camera QR scanner; no arbitrary queue edit/removal/fork; no goal editing; no inline timeline image preview.
 - Multiple phones share the same pairing key and no per-device identity/revocation list exists.
 
