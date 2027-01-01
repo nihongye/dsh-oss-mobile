@@ -2,7 +2,7 @@
 
 English | [中文](SECURITY.zh.md)
 
-This document describes the security design and threat model of DSH OSS Mobile. It covers the current implementation (plugin 0.3.3 / Android app 1.14). It is a design document, not a formal third-party audit. For the operating model and data flow see [ARCHITECTURE.md](ARCHITECTURE.md); for test results see [VERIFICATION.md](../VERIFICATION.md).
+This document describes the security design and threat model of DSH OSS Mobile. It covers the current implementation (plugin 0.3.4 / Android app 1.15). It is a design document, not a formal third-party audit. For the operating model and data flow see [ARCHITECTURE.md](ARCHITECTURE.md); for test results see [VERIFICATION.md](../VERIFICATION.md).
 
 ## 1. Scope and assumptions
 
@@ -74,7 +74,7 @@ Implementation: `dsh-oss-mobile/lib/crypto.js` (Host) and `dsh-oss-mobile/pwa/pu
 - **Cipher**: AES-256-GCM, 256-bit key, 12-byte IV/nonce, 16-byte authentication tag.
 - **Key generation**: `crypto.randomBytes(32)` on the Host; the key is encoded as base64url. It is not derived from a password, so no password KDF is needed.
 - **Nonce**: a fresh random 96-bit IV is generated for every `encryptJson`/`encryptBinary` call. It is stored with the ciphertext and never reused deliberately. With random 96-bit nonces, the collision probability is negligible for expected bridge write volumes.
-- **Additional authenticated data (AAD)**: each object's logical identity is authenticated and checked in the envelope. Examples: `bootstrap`, `index`, `session:<sessionId>`, `command:<commandId>`, `artifact:<artifactId>`, `upload:<uploadId>`.
+- **Additional authenticated data (AAD)**: each object's logical identity is authenticated and checked in the envelope. Examples: `bootstrap`, `index`, `session:<sessionId>`, `command:<commandId>`, `artifact:<artifactId>`, `artifact:<artifactId>:<chunkIndex>`, `upload:<uploadId>`.
 - **Envelope**: JSON `{ v, alg, aad, iv, data }` where `data` is base64 of `ciphertext || GCM tag`; binary blobs use `iv || ciphertext || tag`.
 - **Implementation**: Node's native `crypto` on the Host; WebCrypto AES-GCM when available on the phone, with vendored `@noble/ciphers` as the fallback for non-secure contexts.
 - **Key rotation**: rotating the pairing key generates a new 32-byte key and invalidates all old pairing links/phones. The Host restarts and writes the bootstrap/index/session data under the new key; old unreferenced ciphertext and previously downloaded copies remain old-key material and should be cleaned if needed.
@@ -122,12 +122,13 @@ Object layout for one device:
 <prefix>/<deviceId>/commands/<id>.json  private, encrypted
 <prefix>/<deviceId>/uploads/<id>        private, encrypted
 <prefix>/<deviceId>/artifacts/<id>      private, encrypted
+<prefix>/<deviceId>/artifacts/<id>/chunk-NNNNNN  private, encrypted 4 MiB chunks
 ```
 
 - The Bucket is private; only the bootstrap object is uploaded with object ACL `public-read`.
 - The bootstrap contains current STS credentials, bucket/endpoint/prefix, device ID/name and update time, all encrypted with the pairing key. Anyone can fetch the ciphertext from its URL, but cannot read the STS credentials without the pairing key.
 - Commands and uploads are deleted by the Host after processing; command results are bounded.
-- Artifacts are content-addressed; old unreferenced artifact objects are not automatically garbage-collected.
+- Artifacts are content-addressed; new files over 8 MiB are stored as numbered 4 MiB chunks with independent IVs and AAD (`artifact:<id>:<index>`), while existing legacy single-object artifacts stay readable without re-upload. The Host defaults to 1000 artifacts per session with each file capped by `maxArtifactBytes` (1024 MiB by default). Old unreferenced artifact objects and chunks are not automatically garbage-collected.
 - OSS object names, sizes, ETags and update times are not encrypted. The public bootstrap URL also reveals that the endpoint exists.
 - The script defaults CORS to `*` for compatibility; if the deployment has no browser/developer-preview clients, restrict the CORS origin to the Android app origin (`https://appassets.local`) as hardening. The phone accesses OSS from that virtual HTTPS origin.
 
@@ -144,7 +145,7 @@ Object layout for one device:
 
 - UI assets are bundled into the APK and served from the virtual HTTPS origin `https://appassets.local`; WebView caching is disabled and asset responses use no-store headers, so an APK update replaces the UI.
 - The app uses Android's file picker for QR images and attachments; it does not implement an in-app live camera QR scanner.
-- Artifact downloads use the Android download bridge (MediaStore on modern Android). Previews are generated in the app; HTML artifacts are sandboxed without same-origin access.
+- Artifact downloads use the Android download bridge (MediaStore on modern Android): the phone calls `beginDownload`/`writeDownloadChunk`/`finishDownload` with at most 1 MiB per bridge chunk (from 4 MiB OSS chunks or a decrypted legacy single-object artifact), and partial files are deleted on abort, failure or activity destruction. The whole decrypted file never crosses the WebView bridge as one Base64 string. Previews are generated in the app; HTML artifacts are sandboxed without same-origin access.
 - Math formula rendering is bundled (KaTeX JS, CSS and WOFF2 fonts) and works offline. KaTeX runs with its untrusted-input trust policy (`trust: false`), and formula text is not sent to any CDN or rendering service.
 - Pairings and cached STS data live in the app's WebView storage. They are protected by the phone's app sandbox and OS lock, not by a hardware-backed keystore; a rooted/compromised phone or an unlocked, backed-up copy can expose them.
 - The APK is signed with a local debug key stored outside the repository and distributed through the repository/GitHub Releases. There is no Play Store production signing key. Users should verify the source and APK hash/signature; losing or leaking the local keystore affects update authenticity.

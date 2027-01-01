@@ -80,7 +80,7 @@ Per user action (approximate):
 |---|---|
 | Send/answer/steer/model/permission/cancel command | 1 PUT (phone) + 1 LIST detection (host poll, already counted) + 1 GET (host) + 1 DELETE (host) + index GETs by phones |
 | Upload a file | 1 PUT (phone) + 1 GET (host) + 1 DELETE (host) + artifact/session updates |
-| Open/download an artifact | 1 GET per open/download on phone (large body = outbound traffic) |
+| Open/download an artifact | 1 GET for a single-object artifact (small or legacy); 1 GET per 4 MiB chunk for a new chunked artifact over 8 MiB (large body = outbound traffic) |
 
 Command/upload objects are normally deleted by the Host shortly after processing.
 
@@ -99,7 +99,7 @@ Approximate monthly storage cost at ¥0.12/GiB-month:
 | 10 GiB | ¥1.20 |
 | 50 GiB | ¥6.00 |
 
-Artifacts dominate once users present files. A single 50 MiB artifact stored for a month is about ¥0.006, but 100 such artifacts are ~0.6 GiB (~¥0.07/month) and can grow without cleanup.
+Artifacts dominate once users present files. A single 1 GiB artifact stored for a month is about ¥0.12, but 1000 such artifacts (the default per-session limit) are ~1 TiB (~¥120/month) and can grow without cleanup; chunking adds only per-chunk encryption overhead, not a separate copy.
 
 ### 2.6 Outbound traffic
 

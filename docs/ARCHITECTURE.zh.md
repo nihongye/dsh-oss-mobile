@@ -122,9 +122,10 @@ Cloud Shell 中不需要管理员 AK。如果 RAM 用户已有 AccessKey，需�
 | `<prefix>/<deviceId>/sessions/<sessionId>.json` | 否 | Host | 单个根会话或按需请求的子智能体会话的加密时间线和产物元数据 |
 | `<prefix>/<deviceId>/commands/<id>.json` | 否 | 手机 | 加密的一次性命令 |
 | `<prefix>/<deviceId>/uploads/<id>` | 否 | 手机 | 加密文件上传；Host 暂存后删除 |
-| `<prefix>/<deviceId>/artifacts/<id>` | 否 | Host | 加密的已展示产物；按内容寻址 |
+| `<prefix>/<deviceId>/artifacts/<id>` | 否 | Host | 加密的已展示产物；按内容寻址的单对象（小文件和旧的单对象大产物） |
+| `<prefix>/<deviceId>/artifacts/<id>/chunk-NNNNNN` | 否 | Host | 新的超过 8 MiB 产物的加密 4 MiB 分块；每块有独立 IV 和 AAD |
 
-所有对象负载都使用 AES-256-GCM。AAD 将对象绑定到其逻辑身份（如 `index`、`session:<id>`、`command:<id>`、`artifact:<id>`、`upload:<id>`），因此密文不能在对象之间替换。命令和上传在 Host 处理后被删除；旧的内容寻址产物不会自动垃圾回收。
+所有对象负载都使用 AES-256-GCM。AAD 将对象绑定到其逻辑身份（如 `index`、`session:<id>`、`command:<id>`、`artifact:<id>`、`artifact:<id>:<index>`、`upload:<id>`），因此密文不能在对象之间替换。命令和上传在 Host 处理后被删除；旧的内容寻址产物不会自动垃圾回收。
 
 `index.json` 仅在其明文内容哈希变化时写入。会话对象仅在其加密负载变化时写入。Host 使用 SHA-256 内容哈希和 OSS ETag 避免不必要的写入。
 
@@ -138,7 +139,7 @@ Cloud Shell 中不需要管理员 AK。如果 RAM 用户已有 AccessKey，需�
 - `publish` 保留最新 40 个普通根会话（隐藏归档会话和未运行的空白会话），并在顶层 `subagents` 数组中发布可达子智能体元数据，每个根最多 60 个子级、总共最多 200 条元数据。每个子智能体条目携带父/根会话、模式/标签/名称、运行状态、耗时、Token 和模型提示，以及是否可打开/可继续/外部任务。
 - 根会话负载按原有方式构建。子会话的 `sessions/<id>.json` 正文只有在手机发送 `requestSession` 命令将该子会话标记为已请求后，才会构建并上传；仅有目录元数据不会上传子会话时间线。
 - 会话负载只包含时间线条目及元数据：标题、模型、权限、目标、上下文压力、累计 Token 用量、队列、当前实时阶段、产物、会话 ETag 和最后序号。父会话时间线包含子智能体完成通知和消息转发，带有停止原因/发送方身份。
-- 产物元数据包含文件名、字节大小、MIME 类型和宿主文件更新时间（`updatedAt`，本地路径可读取文件 mtime 时提供）；加密产物字节仍按内容寻址。
+- 产物元数据包含文件名、字节大小、MIME 类型和宿主文件更新时间（`updatedAt`，本地路径可读取文件 mtime 时提供）；分块产物还携带 `chunked: true`、`chunkSize` 和 `chunks`，加密产物字节仍按内容寻址。
 - 顶层 index 还包含 `pending` 列表，列出所有活跃的审批/问答，包括手机看不到的会话（归档或 subagent 会话）中的请求；每个条目都带有所属会话，手机可直接回答。
 - 实时阶段由 `agent/assistant-stream` 和活跃工具调用推导：`thinking`、生成/准备/工具阶段，且只包含工具名称。
 - 命令解密、执行、记录到有界的 `commandResults` 列表后删除。命令结果 AAD/ID 绑定到命令身份。
@@ -166,7 +167,7 @@ Cloud Shell 中不需要管理员 AK。如果 RAM 用户已有 AccessKey，需�
 - **会话/Workspaces**：手机默认按最近会话活动（`lastActivityAt`，最新事件时间，回退到摘要更新时间）排序的扁平列表展示，固定会话优先。可切换为不按更新排序、按 DSH Workspace 注册表顺序分组（未分组置后）；归档会话仍隐藏，空白会话在运行前隐藏。新建会话可选择一个已有 Workspace 和模型；Host 传递 `workspaceId`，并在首次提示前应用所选模型。
 - **子智能体**：Host 读取父会话 `subagent/catalog` 事实和子会话 `subagent/descriptor` 身份，发布直接子级元数据和耗时，并允许手机打开只读的一次性子会话、仅展示元数据的外部任务叶子，以及可发送纯文本后续消息和停止的可继续子会话。父会话中的完成/消息通知以类似触发卡片的样式渲染，并可打开子会话。
 - **队列**：`next-turn` 条目可通过 `立即发送` 转向；`next-step` 条目已经在转向中，显示在单独分组（`已加入当前轮` / `待下一步`）。
-- **产物**：已展示文件按内容寻址。手机预览图片、文本/Markdown/JSON/代码和沙箱 HTML；超过 3 MiB 的 HTML 拒绝预览（不截断）。下载始终是完整的解密文件。
+- **产物**：已展示文件按内容寻址。新的超过 8 MiB 文件会哈希并以 4 MiB 加密分块上传到 `artifacts/<id>/chunk-NNNNNN`（哈希与上传两遍都使用 `fs.readByteRange`，Host 不会把整个文件读入内存）。已有的旧单对象产物会直接复用而不再重传；手机将旧文件解密后，以不超过 1 MiB 的桥接分块流式写入 Android 下载桥，分块产物也逐块解密并按同样方式流式写入。手机预览图片、文本/Markdown/JSON/代码和沙箱 HTML；超过 3 MiB 的 HTML 拒绝预览（不截断）。下载始终是完整的解密文件。
 - **待处理审批/问答**：Host 在所有 Agent scope 监听，将待处理请求同时发布到所属会话和顶层 `pending` 列表，并让手机回答与本地 DSH UI 竞争。本地链没有桌面回答者时（审批返回 `unavailable`，问题抛出 `NO_PROVIDER`）不再立即结束请求，手机仍可回答。先到者胜出，并暴露一条处理结果记录供 DSH Client 结束本地待处理 UI。已处理的审批还会投影为时间线记录。
 
 ## 8. Android 壳实现
@@ -174,9 +175,9 @@ Cloud Shell 中不需要管理员 AK。如果 RAM 用户已有 AccessKey，需�
 - WebView 加载 `https://appassets.local/index.html`；`shouldInterceptRequest` 从 APK 资源提供文件。虚拟 HTTPS 源提供安全上下文并避免 `file://` 限制。
 - `WebSettings.LOAD_NO_CACHE`、`clearCache(true)` 和 `Cache-Control: no-store` 响应头防止 APK 更新后出现旧 UI。
 - 文件输入使用 `WebChromeClient.onShowFileChooser` 配合 `ACTION_GET_CONTENT`（单选/多选），使附件和二维码图片选择可用。
-- `DshAndroid.saveDownload(name, mime, base64)` 在 API 29+ 通过 MediaStore 将产物写入 Android 公共 `Download/`，更旧版本写入应用专属存储。
+- `DshAndroid.beginDownload(name, mime)`、`writeDownloadChunk(handle, base64)` 和 `finishDownload(handle)` 在 API 29+ 通过 MediaStore 将产物流式写入 Android 公共 `Download/`（更旧版本写入应用专属存储），每次桥接分块不超过 1 MiB；`abortDownload(handle)` 会清理未完成的文件。`saveDownload(name, mime, base64)` 仅作为没有流式方法时的旧桥回退。
 - Android 15+ 强制 edge-to-edge，通过按系统栏/挖孔/输入法（IME）内边距填充根容器处理。
-- 外部链接使用系统浏览器打开；硬件返回键在 WebView 历史中后退或退出。
+- 外部链接使用系统浏览器打开。硬件/系统返回操作先调用 `window.__dshHandleBack()`（依次关闭产物预览、面板和输入区选择器，再将会话返回父会话或列表），否则在 WebView 历史中后退或退出。Manifest 在 API 33+ 启用 `OnBackInvokedCallback`，更旧版本由 `onBackPressed` 处理。
 
 ## 9. UI 渲染架构
 
@@ -188,6 +189,7 @@ Cloud Shell 中不需要管理员 AK。如果 RAM 用户已有 AccessKey，需�
 - 列表工具栏在 `最近更新` 和 `按分组` 之间切换；新会话视图提供工作区/模型选项按钮并打开选择面板。会话视图渲染可折叠的子智能体区域，带有状态/模式/耗时徽章；子会话视图显示父会话链接，隐藏模型/权限/附件控件，并且只为可继续子会话显示纯文本续接输入区。
 - 父会话子智能体通知是可折叠卡片，按停止原因显示本地化标题；展开内容使用同一安全 Markdown 渲染器，并在发送方可打开时提供 `打开子会话` 操作。
 - 常驻输入区上方只有一个紧凑的悬浮 `导航` 按钮，点击后打开一个包含 `顶部`/`产物` 快捷操作和轮次/用户消息列表的面板。轮次由时间线中的用户消息划分，显示文本摘要、时间、助手条数和过程条数；选择一轮会滚动到该用户消息并短暂高亮。产物按文件更新时间倒序排列，默认显示最新 3 行，可通过紧凑的切换按钮展开全部。产物行保持单行布局，在同一行显示大小和文件更新时间（`更新 HH:mm`/日期），完整时间放在 title 属性中。
+- 用户和 Assistant 消息带有紧凑的 `复制` 按钮，通过剪贴板 API（并提供 `textarea`/`execCommand` 回退）复制原始消息文本。列表记住打开会话时的会话 ID 和滚动位置；从会话、新会话视图或产物预览返回时恢复该位置并短暂高亮会话卡片。产物预览打开期间保持其返回滚动位置。
 - Markdown 渲染使用本地打包的 KaTeX 0.18.7 支持行内 `\(...\)`/`$...$`、展示 `\[...\]`/`$$...$$`、fenced `math`/`latex` 代码块，以及 `equation`/`align`/`gather` 环境。解析器不会把代码段/代码块和货币美元符号当作公式，提供 `\Sha`/`\Br` 宏，转义公式中的裸 `#`，并在 KaTeX 仍拒绝公式时回退为原始 TeX。KaTeX 使用不信任输入默认设置（`trust: false`）和仅 HTML 输出以减小手机 DOM；公式通过 `IntersectionObserver` 在距离视口 800px 时懒渲染，因此超长数学会话打开时不会一次性排版数千个公式。KaTeX 资源和全部 WOFF2 字体随 APK 打包，不请求 CDN。
 - 产物预览是带缩放控件的模态面板（−/+/重置，25% 步进，最高 400%），图片/文本/HTML 支持双指缩放。预览 DOM 不会被后台轮询重建。
 - 时间线错误、重试和审批记录卡片由时间线条目渲染。顶层 index 中的待处理审批/问答会显示在会话列表、会话视图和新会话视图中；属于其他会话的请求会标注该会话名称。
@@ -212,7 +214,7 @@ Cloud Shell 中不需要管理员 AK。如果 RAM 用户已有 AccessKey，需�
 - OSS 请求失败/网络变化：UI 保留最后已知状态，在下一次轮询时重试，并显示错误/toast。
 - 命令投递在 Host 崩溃时不保证恰好一次：命令执行后被删除；如果 Host 在删除前崩溃，重试可能重复非幂等操作。命令结果在 `index.json` 中限制为 30 条。
 - 只同步最新 40 个普通根会话；归档会话隐藏。子智能体元数据每个根最多 60 条、总共最多 200 条，子会话正文按需加载。外部任务条目没有本地子会话；一次性子会话只读；可继续子会话接受纯文本后续消息和停止，但不支持切换模型/权限、附件或队列转向。
-- 产物写入每个会话最多 100 个（`MAX_ARTIFACTS_PER_SESSION`），单文件受 `maxArtifactBytes` 限制（默认 128 MiB）；手机展示收到的全部产物，默认先显示最新 3 个并提供展开全部。
+- 产物写入每个会话最多 1000 个（`MAX_ARTIFACTS_PER_SESSION`），单文件受 `maxArtifactBytes` 限制（默认 1024 MiB）；新的超过 8 MiB 文件按 4 MiB 分块，旧的单对象产物仍可读取，手机展示收到的全部产物，默认先显示最新 3 个并提供展开全部。
 - KaTeX 支持常见 LaTeX 数学语法，但不支持所有宏包/环境（例如 `multline` 或 `eqnarray`）；被拒绝的公式会回退显示原始 TeX，而不会丢失。超长数学消息按公式懒渲染，因此视口外的公式在接近视口前保持原始 TeX。
 - 没有 App 内实时摄像头二维码扫码；没有任意队列编辑/删除/分叉（fork）；没有目标编辑；时间线中不内联预览图片。
 - 多台手机共享同一个配对密钥，不存在按设备维度的身份/吊销列表。

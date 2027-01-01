@@ -27,6 +27,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.window.OnBackInvokedDispatcher;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -35,7 +36,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
 
 public class MainActivity extends Activity {
     private static final String ASSET_HOST = "appassets.local";
@@ -44,6 +48,7 @@ public class MainActivity extends Activity {
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
+    private DownloadBridge downloadBridge;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -119,9 +124,16 @@ public class MainActivity extends Activity {
         WebView.setWebContentsDebuggingEnabled(true);
 
         webView.clearCache(true);
-        webView.addJavascriptInterface(new DownloadBridge(), "DshAndroid");
+        downloadBridge = new DownloadBridge();
+        webView.addJavascriptInterface(downloadBridge, "DshAndroid");
         webView.setWebViewClient(new LocalAssetClient());
         webView.setWebChromeClient(new ChromeClient());
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                () -> handleBackRequest()
+            );
+        }
         webView.loadUrl(buildLaunchUrl(getIntent()));
     }
 
@@ -294,7 +306,136 @@ public class MainActivity extends Activity {
         return cleaned;
     }
 
+    private static class DownloadSession {
+        final OutputStream output;
+        final Uri uri;
+        final File file;
+        final String name;
+        final boolean mediaStore;
+
+        DownloadSession(OutputStream output, Uri uri, File file, String name, boolean mediaStore) {
+            this.output = output;
+            this.uri = uri;
+            this.file = file;
+            this.name = name;
+            this.mediaStore = mediaStore;
+        }
+    }
+
     private class DownloadBridge {
+        private final Map<String, DownloadSession> downloads = new HashMap<>();
+
+        @JavascriptInterface
+        public String beginDownload(String name, String mime) {
+            String safeName = sanitizeName(name);
+            String type = (mime == null || mime.isEmpty()) ? "application/octet-stream" : mime;
+            try {
+                DownloadSession session;
+                if (Build.VERSION.SDK_INT >= 29) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.MediaColumns.DISPLAY_NAME, safeName);
+                    values.put(MediaStore.MediaColumns.MIME_TYPE, type);
+                    values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                    ContentResolver resolver = getContentResolver();
+                    Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (uri == null) return null;
+                    OutputStream out = resolver.openOutputStream(uri);
+                    if (out == null) {
+                        resolver.delete(uri, null, null);
+                        return null;
+                    }
+                    session = new DownloadSession(out, uri, null, safeName, true);
+                } else {
+                    File dir = new File(getExternalFilesDir(null), "Download");
+                    if (!dir.exists() && !dir.mkdirs()) return null;
+                    File file = new File(dir, safeName);
+                    OutputStream out = new FileOutputStream(file);
+                    session = new DownloadSession(out, null, file, safeName, false);
+                }
+                String handle = UUID.randomUUID().toString();
+                synchronized (downloads) {
+                    downloads.put(handle, session);
+                }
+                return handle;
+            } catch (Exception error) {
+                return null;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean writeDownloadChunk(String handle, String base64Data) {
+            DownloadSession session;
+            synchronized (downloads) {
+                session = downloads.get(handle);
+            }
+            if (session == null) return false;
+            try {
+                byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);
+                session.output.write(bytes);
+                return true;
+            } catch (Exception error) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public String finishDownload(String handle) {
+            DownloadSession session;
+            synchronized (downloads) {
+                session = downloads.remove(handle);
+            }
+            if (session == null) return null;
+            try {
+                session.output.flush();
+                session.output.close();
+                if (session.mediaStore) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                    getContentResolver().update(session.uri, values, null, null);
+                    return "Download/" + session.name;
+                }
+                return session.file.getAbsolutePath();
+            } catch (Exception error) {
+                abortSession(session);
+                return null;
+            }
+        }
+
+        @JavascriptInterface
+        public void abortDownload(String handle) {
+            DownloadSession session;
+            synchronized (downloads) {
+                session = downloads.remove(handle);
+            }
+            if (session != null) abortSession(session);
+        }
+
+        void abortAll() {
+            Map<String, DownloadSession> pending;
+            synchronized (downloads) {
+                pending = new HashMap<>(downloads);
+                downloads.clear();
+            }
+            for (DownloadSession session : pending.values()) abortSession(session);
+        }
+
+        private void abortSession(DownloadSession session) {
+            try {
+                session.output.close();
+            } catch (Exception ignored) {
+            }
+            if (session.mediaStore && session.uri != null) {
+                try {
+                    getContentResolver().delete(session.uri, null, null);
+                } catch (Exception ignored) {
+                }
+            } else if (session.file != null) {
+                //noinspection ResultOfMethodCallIgnored
+                session.file.delete();
+            }
+        }
+
         @JavascriptInterface
         public String saveDownload(String name, String mime, String base64Data) {
             try {
@@ -335,17 +476,38 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void handleBackRequest() {
+        if (webView == null) {
+            finish();
+            return;
+        }
+        webView.evaluateJavascript(
+            "(window.__dshHandleBack && window.__dshHandleBack()) === true",
+            new ValueCallback<String>() {
+                @Override
+                public void onReceiveValue(String value) {
+                    if ("true".equals(value)) return;
+                    if (webView != null && webView.canGoBack()) {
+                        webView.goBack();
+                    } else {
+                        finish();
+                    }
+                }
+            }
+        );
+    }
+
     @Override
     public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) {
-            webView.goBack();
-        } else {
-            super.onBackPressed();
-        }
+        handleBackRequest();
     }
 
     @Override
     protected void onDestroy() {
+        if (downloadBridge != null) {
+            downloadBridge.abortAll();
+            downloadBridge = null;
+        }
         if (webView != null) {
             webView.destroy();
             webView = null;

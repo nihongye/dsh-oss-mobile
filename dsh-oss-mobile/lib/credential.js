@@ -14,7 +14,7 @@ export const DEFAULT_CONFIG = {
   pcName: '',
   pwaPort: 4173,
   pwaUrl: '',
-  maxArtifactBytes: 128 * 1024 * 1024,
+  maxArtifactBytes: 1024 * 1024 * 1024,
   stsDurationHours: 12,
 }
 

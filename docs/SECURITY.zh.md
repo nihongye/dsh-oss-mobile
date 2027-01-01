@@ -2,7 +2,7 @@
 
 [English](SECURITY.md) | 中文
 
-本文说明 DSH OSS Mobile 的安全设计与威胁模型，覆盖当前实现（插件 0.3.3 / Android App 1.14）。它是设计文档，不是正式的第三方安全审计。运行模型和数据流见 [ARCHITECTURE.zh.md](ARCHITECTURE.zh.md)；测试结果见 [VERIFICATION.zh.md](../VERIFICATION.zh.md)。
+本文说明 DSH OSS Mobile 的安全设计与威胁模型，覆盖当前实现（插件 0.3.4 / Android App 1.15）。它是设计文档，不是正式的第三方安全审计。运行模型和数据流见 [ARCHITECTURE.zh.md](ARCHITECTURE.zh.md)；测试结果见 [VERIFICATION.zh.md](../VERIFICATION.zh.md)。
 
 ## 1. 范围与假设
 
@@ -74,7 +74,7 @@ Host 是 `index.json` 和会话对象的唯一写入者。手机写入命令和�
 - **算法**：AES-256-GCM，256 位密钥，12 字节 IV/nonce，16 字节认证标签。
 - **密钥生成**：Host 使用 `crypto.randomBytes(32)`，以 base64url 编码。密钥不从密码派生，因此不需要口令 KDF。
 - **Nonce**：每次 `encryptJson`/`encryptBinary` 都生成新的随机 96 位 IV，与密文一起保存，从不有意重用。随机 96 位 nonce 在预期的桥接写入量下碰撞概率可忽略。
-- **附加认证数据（AAD）**：每个对象的逻辑身份都会认证并在信封中校验，例如 `bootstrap`、`index`、`session:<sessionId>`、`command:<commandId>`、`artifact:<artifactId>`、`upload:<uploadId>`。
+- **附加认证数据（AAD）**：每个对象的逻辑身份都会认证并在信封中校验，例如 `bootstrap`、`index`、`session:<sessionId>`、`command:<commandId>`、`artifact:<artifactId>`、`artifact:<artifactId>:<chunkIndex>`、`upload:<uploadId>`。
 - **信封**：JSON `{ v, alg, aad, iv, data }`，其中 `data` 为 `ciphertext || GCM tag` 的 base64；二进制对象使用 `iv || ciphertext || tag`。
 - **实现**：Host 使用 Node 原生 `crypto`；手机优先使用 WebCrypto AES-GCM，缺少安全上下文时使用打包的 `@noble/ciphers`。
 - **密钥轮换**：轮换配对密钥会生成新的 32 字节密钥，并使所有旧配对链接/手机失效。Host 重启后以新密钥写入 bootstrap/index/session；未重新引用的旧密文和之前下载的副本仍是旧密钥材料，必要时需要清理。
@@ -122,12 +122,13 @@ Host 只使用 AccessKey 调用 `sts:AssumeRole`；AccessKey 不会发送给手�
 <prefix>/<deviceId>/commands/<id>.json  私有，加密
 <prefix>/<deviceId>/uploads/<id>        私有，加密
 <prefix>/<deviceId>/artifacts/<id>      私有，加密
+<prefix>/<deviceId>/artifacts/<id>/chunk-NNNNNN  私有，加密的 4 MiB 分块
 ```
 
 - Bucket 保持私有；只有 bootstrap 对象以对象 ACL `public-read` 上传。
 - bootstrap 包含当前 STS 凭据、Bucket/Endpoint/前缀、设备 ID/名称和更新时间，全部用配对密钥加密。任何人都可以根据 URL 下载密文，但没有配对密钥无法读取 STS 凭据。
 - 命令和上传文件由 Host 处理完成后删除；命令结果有数量上限。
-- 产物按内容寻址；旧的未引用产物对象不会自动垃圾回收。
+- 产物按内容寻址；新的超过 8 MiB 文件存储为带编号的 4 MiB 分块，每块有独立 IV 和 AAD（`artifact:<id>:<index>`），已有的旧单对象产物无需重传即可继续读取。Host 默认每个会话最多 1000 个产物，单文件受 `maxArtifactBytes` 限制（默认 1024 MiB）。旧的未引用产物对象和分块不会自动垃圾回收。
 - OSS 对象名称、大小、ETag 和更新时间不加密；公开 bootstrap URL 也会暴露该端点存在。
 - 脚本默认 CORS 为 `*` 以保持兼容；如果部署中没有浏览器/开发预览客户端，可将 CORS 来源收紧到 Android App 来源（`https://appassets.local`）作为加固。手机从该虚拟 HTTPS 来源访问 OSS。
 
@@ -144,7 +145,7 @@ Host 只使用 AccessKey 调用 `sts:AssumeRole`；AccessKey 不会发送给手�
 
 - UI 资源打包进 APK，并从虚拟 HTTPS 来源 `https://appassets.local` 提供；WebView 缓存被禁用，资源响应使用 no-store 头，因此更新 APK 会替换 UI。
 - App 使用 Android 文件选择器选择二维码图片和附件；没有实现 App 内实时摄像头扫码器。
-- 产物下载使用 Android 下载桥（现代 Android 使用 MediaStore）。预览在 App 内生成；HTML 产物在没有同源权限的沙箱中渲染。
+- 产物下载使用 Android 下载桥（现代 Android 使用 MediaStore）：手机通过 `beginDownload`/`writeDownloadChunk`/`finishDownload` 每次以不超过 1 MiB 的桥接分块写入（来自 4 MiB OSS 分块或解密后的旧单对象产物），中止、失败或 Activity 销毁时会删除未完成的文件。整个解密文件不会以单个 Base64 字符串跨 WebView 桥传输。预览在 App 内生成；HTML 产物在没有同源权限的沙箱中渲染。
 - 数学公式渲染资源随 App 打包（KaTeX JS、CSS 和 WOFF2 字体），可离线工作。KaTeX 使用不信任输入的信任策略（`trust: false`），公式文本不会发送给任何 CDN 或渲染服务。
 - 配对信息和缓存的 STS 位于 App 的 WebView 存储中，由手机 App 沙箱和系统锁保护，没有硬件密钥库绑定；被 root/入侵的手机或未锁定的备份副本可能泄露这些信息。
 - APK 使用保存在仓库之外的本地调试密钥签名，通过仓库/GitHub Releases 分发；没有应用商店生产签名密钥。用户应验证来源及 APK 哈希/签名；本地密钥库丢失或泄露会影响更新真实性。

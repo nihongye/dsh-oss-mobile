@@ -6,6 +6,7 @@
  * credentials through the encrypted public-read bootstrap object.
  */
 import fs from 'node:fs'
+import crypto from 'node:crypto'
 import path from 'node:path'
 import {
   base64url, decryptBinary, decryptJson, encryptBinary, encryptJson, randomId, sha256Hex,
@@ -26,7 +27,9 @@ const MAX_SESSIONS = 40
 const MAX_SUBAGENTS = 200
 const MAX_SUBAGENTS_PER_ROOT = 60
 const MAX_COMMAND_RESULTS = 30
-export const MAX_ARTIFACTS_PER_SESSION = 100
+export const MAX_ARTIFACTS_PER_SESSION = 1000
+export const ARTIFACT_CHUNK_SIZE = 4 * 1024 * 1024
+export const ARTIFACT_CHUNK_THRESHOLD = 8 * 1024 * 1024
 
 function safeString(value, fallback = '') {
   return typeof value === 'string' ? value : fallback
@@ -84,6 +87,14 @@ function subagentErrorText(error) {
 
 function artifactId(sessionId, processPath, contentHash) {
   return sha256Hex(`${sessionId}\0${processPath}\0${contentHash}`).slice(0, 24)
+}
+
+function artifactChunkKey(prefix, id, index) {
+  return `${prefix}artifacts/${id}/chunk-${String(index).padStart(6, '0')}`
+}
+
+function artifactChunkAad(id, index) {
+  return `artifact:${id}:${index}`
 }
 
 function safeQuestion(question) {
@@ -1135,11 +1146,6 @@ export class Bridge {
         const info = await this.ctx.fs.stat(target, runtime.abort.signal)
         if (!info || info.type !== 'file') continue
         const maxBytes = runtime.settings.effective.maxArtifactBytes
-        const bytes = await this.ctx.fs.readBytes(target, runtime.abort.signal, maxBytes)
-        const contentHash = sha256Hex(bytes).slice(0, 16)
-        const id = artifactId(sessionId, hostPath, contentHash)
-        if (seen.has(id)) continue
-        seen.add(id)
         const name = baseName(hostPath)
         const mime = guessMime(name)
         let updatedAt
@@ -1147,26 +1153,120 @@ export class Bridge {
           const local = fs.statSync(hostPath)
           if (Number.isFinite(local.mtimeMs)) updatedAt = local.mtimeMs
         } catch { /* remote/virtual paths fall back to no timestamp */ }
-        const entry = { id, name, size: bytes.length, mime, ...(updatedAt ? { updatedAt } : {}) }
-        const key = `${runtime.settings.effective.effectivePrefix}artifacts/${id}`
-        let exists = runtime.artifacts.has(id)
-        if (!exists) {
-          // Content-addressed ids let a restarted Host skip re-uploading objects
-          // that already exist in OSS (the file bytes changed => a new id).
-          try {
-            const head = await runtime.oss.headObject(key, { signal: runtime.abort.signal })
-            exists = head.status === 200
-          } catch {
-            exists = false
+        const size = Number.isFinite(info.size) && info.size >= 0 ? info.size : null
+        const chunked = size !== null && size > ARTIFACT_CHUNK_THRESHOLD
+        let entry
+        if (chunked) {
+          if (size > maxBytes) throw new Error(`文件大小 ${size} 超过产物上限 ${maxBytes}`)
+          const chunkCount = Math.max(1, Math.ceil(size / ARTIFACT_CHUNK_SIZE))
+          const digest = crypto.createHash('sha256')
+          let hashedBytes = 0
+          for (let offset = 0; offset < size; offset += ARTIFACT_CHUNK_SIZE) {
+            const length = Math.min(ARTIFACT_CHUNK_SIZE, size - offset)
+            const chunk = await this.ctx.fs.readByteRange(target, { offset, length }, runtime.abort.signal)
+            if (!chunk || chunk.length === 0) break
+            digest.update(chunk)
+            hashedBytes += chunk.length
+            if (chunk.length < length) break
           }
+          if (hashedBytes !== size) throw new Error('文件大小在读取过程中发生变化')
+          const contentHash = digest.digest('hex').slice(0, 16)
+          const id = artifactId(sessionId, hostPath, contentHash)
+          if (seen.has(id)) continue
+          seen.add(id)
+          const chunkedCacheKey = `${id}:chunked`
+          const legacyKey = `${runtime.settings.effective.effectivePrefix}artifacts/${id}`
+          let legacyExists = runtime.artifacts.has(id)
+          let chunkedExists = !legacyExists && runtime.artifacts.has(chunkedCacheKey)
+          if (!legacyExists && !chunkedExists) {
+            // First and last chunks prove a complete sequential upload.
+            try {
+              const first = await runtime.oss.headObject(
+                artifactChunkKey(runtime.settings.effective.effectivePrefix, id, 0),
+                { signal: runtime.abort.signal },
+              )
+              const last = chunkCount === 1
+                ? first
+                : await runtime.oss.headObject(
+                  artifactChunkKey(runtime.settings.effective.effectivePrefix, id, chunkCount - 1),
+                  { signal: runtime.abort.signal },
+                )
+              chunkedExists = first.status === 200 && last.status === 200
+            } catch {
+              chunkedExists = false
+            }
+            // Existing artifacts uploaded by an older Host remain valid single
+            // objects. The phone decrypts them and streams the result to Android
+            // in small bridge chunks, so they do not need an expensive re-upload.
+            if (!chunkedExists) {
+              try {
+                const head = await runtime.oss.headObject(legacyKey, { signal: runtime.abort.signal })
+                legacyExists = head.status === 200
+              } catch {
+                legacyExists = false
+              }
+            }
+          }
+          if (chunkedExists || !legacyExists) {
+            if (!chunkedExists) {
+              for (let index = 0; index < chunkCount; index += 1) {
+                const offset = index * ARTIFACT_CHUNK_SIZE
+                const length = Math.min(ARTIFACT_CHUNK_SIZE, size - offset)
+                const chunk = await this.ctx.fs.readByteRange(target, { offset, length }, runtime.abort.signal)
+                if (!chunk || chunk.length !== length) throw new Error('读取产物分块失败')
+                await runtime.oss.putObject(
+                  artifactChunkKey(runtime.settings.effective.effectivePrefix, id, index),
+                  encryptBinary(this.state.pairingKey, artifactChunkAad(id, index), chunk),
+                  { contentType: 'application/octet-stream', signal: runtime.abort.signal },
+                )
+              }
+            }
+            entry = {
+              id,
+              name,
+              size,
+              mime,
+              ...(updatedAt ? { updatedAt } : {}),
+              chunked: true,
+              chunkSize: ARTIFACT_CHUNK_SIZE,
+              chunks: chunkCount,
+            }
+            runtime.artifacts.set(chunkedCacheKey, {
+              ...entry,
+              key: `${runtime.settings.effective.effectivePrefix}artifacts/${id}/`,
+              uploadedAt: Date.now(),
+            })
+          } else {
+            entry = { id, name, size, mime, ...(updatedAt ? { updatedAt } : {}) }
+            runtime.artifacts.set(id, { ...entry, key: legacyKey, uploadedAt: Date.now() })
+          }
+        } else {
+          const bytes = await this.ctx.fs.readBytes(target, runtime.abort.signal, maxBytes)
+          const contentHash = sha256Hex(bytes).slice(0, 16)
+          const id = artifactId(sessionId, hostPath, contentHash)
+          if (seen.has(id)) continue
+          seen.add(id)
+          entry = { id, name, size: bytes.length, mime, ...(updatedAt ? { updatedAt } : {}) }
+          const key = `${runtime.settings.effective.effectivePrefix}artifacts/${id}`
+          let exists = runtime.artifacts.has(id)
+          if (!exists) {
+            // Content-addressed ids let a restarted Host skip re-uploading objects
+            // that already exist in OSS (the file bytes changed => a new id).
+            try {
+              const head = await runtime.oss.headObject(key, { signal: runtime.abort.signal })
+              exists = head.status === 200
+            } catch {
+              exists = false
+            }
+          }
+          if (!exists) {
+            await runtime.oss.putObject(key, encryptBinary(this.state.pairingKey, `artifact:${id}`, bytes), {
+              contentType: 'application/octet-stream',
+              signal: runtime.abort.signal,
+            })
+          }
+          runtime.artifacts.set(id, { ...entry, key, uploadedAt: Date.now() })
         }
-        if (!exists) {
-          await runtime.oss.putObject(key, encryptBinary(this.state.pairingKey, `artifact:${id}`, bytes), {
-            contentType: 'application/octet-stream',
-            signal: runtime.abort.signal,
-          })
-        }
-        runtime.artifacts.set(id, { ...entry, key, uploadedAt: Date.now() })
         results.push(entry)
         count += 1
       } catch (error) {

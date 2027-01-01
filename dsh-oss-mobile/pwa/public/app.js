@@ -53,6 +53,10 @@ const state = {
   collapsedGroups: new Set(),
   collapsedSubagents: new Set(),
   artifactsExpanded: false,
+  listScrollY: 0,
+  listReturnSessionId: null,
+  artifactPreviewReturnScrollY: null,
+  artifactsDownloading: new Set(),
   sortMode: 'recent',
   newSessionWorkspaceId: null,
   newSessionModel: null,
@@ -360,6 +364,52 @@ function toast(message, kind) {
   const node = h('div', { class: `toast ${kind || ''}` }, String(message))
   container.appendChild(node)
   setTimeout(() => { node.remove() }, 3600)
+}
+
+function showProgressToast(message) {
+  const container = document.getElementById('toasts')
+  if (!container) return { update() {}, close() {} }
+  const node = h('div', { class: 'toast' }, String(message))
+  container.appendChild(node)
+  return {
+    update(text) { if (node.isConnected) node.textContent = String(text) },
+    close() { node.remove() },
+  }
+}
+
+async function copyTextToClipboard(text) {
+  const value = String(text ?? '')
+  if (!value) throw new Error('没有可复制的内容')
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(value)
+      return
+    } catch { /* fall through to the legacy path */ }
+  }
+  const area = document.createElement('textarea')
+  area.value = value
+  area.setAttribute('readonly', '')
+  area.style.position = 'fixed'
+  area.style.top = '0'
+  area.style.left = '-9999px'
+  area.style.opacity = '0'
+  document.body.appendChild(area)
+  area.focus()
+  area.select()
+  try { area.setSelectionRange(0, area.value.length) } catch { /* ignore */ }
+  let copied = false
+  try { copied = document.execCommand('copy') } catch { copied = false }
+  area.remove()
+  if (!copied) throw new Error('系统剪贴板不可用')
+}
+
+async function copyMessageText(text) {
+  try {
+    await copyTextToClipboard(text)
+    toast('已复制消息内容', 'ok')
+  } catch (error) {
+    toast(`复制失败：${error.message || error}`, 'bad')
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -741,6 +791,10 @@ function resetRuntime() {
   state.expanded = new Set()
   state.collapsedSubagents = new Set()
   state.artifactsExpanded = false
+  state.listScrollY = 0
+  state.listReturnSessionId = null
+  state.artifactPreviewReturnScrollY = null
+  state.artifactsDownloading = new Set()
   state.sessionStack = []
   state.requestedSessions = new Set()
   state.newSessionWorkspaceId = null
@@ -1298,50 +1352,214 @@ function artifactKind(artifact) {
   return null
 }
 
-async function fetchArtifactBytes(artifact) {
+function artifactChunkCount(artifact) {
+  const count = Number(artifact?.chunks)
+  return Number.isInteger(count) && count > 0 ? count : 1
+}
+
+async function fetchArtifactChunk(artifact, index) {
   if (!state.meta) throw new Error('尚未连接设备')
-  const response = await ossRequest('GET', `${state.meta.prefix}artifacts/${artifact.id}`, {})
-  if (!response.ok) throw new Error(`HTTP ${response.status} ${await ossErrorText(response)}`)
-  const packet = new Uint8Array(await response.arrayBuffer())
   const key = await getAesKey()
-  return decryptBinary(key, `artifact:${artifact.id}`, packet)
+  const path = `artifacts/${artifact.id}/chunk-${String(index).padStart(6, '0')}`
+  const response = await ossRequest('GET', `${state.meta.prefix}${path}`, {})
+  if (!response.ok) {
+    throw new Error(`分块 ${index + 1}/${artifactChunkCount(artifact)} 读取失败：HTTP ${response.status} ${await ossErrorText(response)}`)
+  }
+  const packet = new Uint8Array(await response.arrayBuffer())
+  return decryptBinary(key, `artifact:${artifact.id}:${index}`, packet)
+}
+
+function concatChunks(chunks) {
+  let total = 0
+  for (const chunk of chunks) total += chunk.length
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.length
+  }
+  return out
+}
+
+async function fetchArtifactBytes(artifact) {
+  if (!artifact.chunked) {
+    if (!state.meta) throw new Error('尚未连接设备')
+    const response = await ossRequest('GET', `${state.meta.prefix}artifacts/${artifact.id}`, {})
+    if (!response.ok) throw new Error(`HTTP ${response.status} ${await ossErrorText(response)}`)
+    const packet = new Uint8Array(await response.arrayBuffer())
+    const key = await getAesKey()
+    return decryptBinary(key, `artifact:${artifact.id}`, packet)
+  }
+  const parts = []
+  const total = artifactChunkCount(artifact)
+  for (let index = 0; index < total; index += 1) {
+    parts.push(await fetchArtifactChunk(artifact, index))
+  }
+  return concatChunks(parts)
+}
+
+async function fetchArtifactBytesLimited(artifact, limit) {
+  if (!artifact.chunked) {
+    const plain = await fetchArtifactBytes(artifact)
+    if (plain.length > limit) return { bytes: plain.subarray(0, limit), truncated: true }
+    return { bytes: plain, truncated: false }
+  }
+  const parts = []
+  let total = 0
+  let truncated = false
+  const count = artifactChunkCount(artifact)
+  for (let index = 0; index < count && total < limit; index += 1) {
+    const part = await fetchArtifactChunk(artifact, index)
+    const remaining = limit - total
+    if (part.length > remaining) {
+      parts.push(part.subarray(0, remaining))
+      total = limit
+      truncated = true
+      break
+    }
+    parts.push(part)
+    total += part.length
+    if (total >= limit && index < count - 1) truncated = true
+  }
+  if (Number.isFinite(artifact.size) && artifact.size > limit) truncated = true
+  return { bytes: concatChunks(parts), truncated }
+}
+
+function downloadBlobInBrowser(blob, name) {
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = name
+  anchor.rel = 'noopener'
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 60000)
+}
+
+const ANDROID_DOWNLOAD_CHUNK_BYTES = 1024 * 1024
+
+function writeAndroidChunks(android, handle, bytes) {
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+  for (let offset = 0; offset < view.length; offset += ANDROID_DOWNLOAD_CHUNK_BYTES) {
+    const part = view.subarray(offset, offset + ANDROID_DOWNLOAD_CHUNK_BYTES)
+    if (part.length === 0) continue
+    if (!android.writeDownloadChunk(handle, b64encode(part))) {
+      throw new Error('写入下载文件失败（存储空间不足或权限受限）')
+    }
+  }
 }
 
 async function downloadArtifact(artifact) {
+  if (state.artifactsDownloading.has(artifact.id)) {
+    toast('该产物正在下载中', 'bad')
+    return
+  }
+  state.artifactsDownloading.add(artifact.id)
+  const name = artifact.name || 'artifact'
+  const mime = artifactMime(artifact)
+  const android = window.DshAndroid
+  const canStreamAndroid = Boolean(android
+    && typeof android.beginDownload === 'function'
+    && typeof android.writeDownloadChunk === 'function'
+    && typeof android.finishDownload === 'function')
+  let progress = null
+  let handle = null
   try {
+    if (artifact.chunked) {
+      const count = artifactChunkCount(artifact)
+      const totalSize = Number(artifact.size) || 0
+      let received = 0
+      const updateProgress = () => {
+        if (!progress) return
+        progress.update(totalSize > 0
+          ? `正在下载 ${name}… ${Math.min(100, Math.round((received / totalSize) * 100))}%`
+          : `正在下载 ${name}… ${fmtBytes(received)}`)
+      }
+      if (canStreamAndroid) {
+        handle = android.beginDownload(name, mime)
+        if (!handle) throw new Error('无法创建下载文件')
+        progress = showProgressToast(`正在下载 ${name}… 0%`)
+        for (let index = 0; index < count; index += 1) {
+          const chunk = await fetchArtifactChunk(artifact, index)
+          writeAndroidChunks(android, handle, chunk)
+          received += chunk.length
+          updateProgress()
+        }
+        const saved = android.finishDownload(handle)
+        handle = null
+        if (!saved) throw new Error('保存到手机下载目录失败')
+        progress.close()
+        progress = null
+        toast(`已保存：${saved}`, 'ok')
+        return
+      }
+      progress = showProgressToast(`正在下载 ${name}… 0%`)
+      const parts = []
+      for (let index = 0; index < count; index += 1) {
+        const chunk = await fetchArtifactChunk(artifact, index)
+        parts.push(chunk)
+        received += chunk.length
+        updateProgress()
+      }
+      downloadBlobInBrowser(new Blob(parts, { type: mime }), name)
+      progress.close()
+      progress = null
+      toast(`已下载 ${name}`, 'ok')
+      return
+    }
+    const showNonChunkedProgress = canStreamAndroid
+      && (!Number.isFinite(artifact.size) || artifact.size > ANDROID_DOWNLOAD_CHUNK_BYTES)
+    if (showNonChunkedProgress) progress = showProgressToast(`正在下载 ${name}…`)
     const plain = await fetchArtifactBytes(artifact)
-    if (window.DshAndroid && typeof window.DshAndroid.saveDownload === 'function') {
-      const saved = window.DshAndroid.saveDownload(
-        artifact.name || 'artifact',
-        artifactMime(artifact),
-        b64encode(plain),
-      )
+    if (canStreamAndroid) {
+      // Legacy single-object artifacts (and any artifact on an older Host) are
+      // decrypted once, then written to Java in small bridge chunks. The whole
+      // file never becomes one Base64 string, avoiding the WebView OOM/Java
+      // exception that previously broke large downloads.
+      handle = android.beginDownload(name, mime)
+      if (!handle) throw new Error('无法创建下载文件')
+      writeAndroidChunks(android, handle, plain)
+      const saved = android.finishDownload(handle)
+      handle = null
+      if (!saved) throw new Error('保存到手机下载目录失败')
+      if (progress) {
+        progress.close()
+        progress = null
+      }
+      toast(`已保存：${saved}`, 'ok')
+      return
+    }
+    if (android && typeof android.saveDownload === 'function') {
+      const saved = android.saveDownload(name, mime, b64encode(plain))
       if (!saved) throw new Error('保存到手机下载目录失败')
       toast(`已保存：${saved}`, 'ok')
       return
     }
-    const blob = new Blob([plain], { type: artifactMime(artifact) })
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = artifact.name || 'artifact'
-    anchor.rel = 'noopener'
-    document.body.appendChild(anchor)
-    anchor.click()
-    anchor.remove()
-    setTimeout(() => URL.revokeObjectURL(url), 60000)
-    toast(`已下载 ${artifact.name || '产物'}`, 'ok')
+    downloadBlobInBrowser(new Blob([plain], { type: mime }), name)
+    toast(`已下载 ${name}`, 'ok')
   } catch (error) {
+    if (handle && android && typeof android.abortDownload === 'function') {
+      try { android.abortDownload(handle) } catch { /* ignore */ }
+    }
+    if (progress) progress.close()
     toast(`下载失败：${error.message || error}`, 'bad')
+  } finally {
+    state.artifactsDownloading.delete(artifact.id)
   }
 }
 
 function closeArtifactPreview() {
+  const returnScrollY = state.artifactPreviewReturnScrollY
   if (state.artifactPreview?.url) {
     try { URL.revokeObjectURL(state.artifactPreview.url) } catch { /* ignore */ }
   }
   state.artifactPreview = null
+  state.artifactPreviewReturnScrollY = null
   render()
+  if (Number.isFinite(returnScrollY)) {
+    requestAnimationFrame(() => window.scrollTo(0, Math.max(0, returnScrollY)))
+  }
 }
 
 async function openArtifactPreview(artifact) {
@@ -1350,37 +1568,51 @@ async function openArtifactPreview(artifact) {
   if (state.artifactPreview?.url) {
     try { URL.revokeObjectURL(state.artifactPreview.url) } catch { /* ignore */ }
   }
+  if (!state.artifactPreview) state.artifactPreviewReturnScrollY = window.scrollY
+  const returnScrollY = state.artifactPreviewReturnScrollY
   const preview = { artifact, kind, status: 'loading', url: null, text: '', truncated: false, unsupported: false, error: '', zoom: 1 }
   state.artifactPreview = preview
   render()
+  if (Number.isFinite(returnScrollY)) {
+    requestAnimationFrame(() => {
+      if (state.artifactPreview === preview) window.scrollTo(0, Math.max(0, returnScrollY))
+    })
+  }
   try {
-    const plain = await fetchArtifactBytes(artifact)
-    if (state.artifactPreview !== preview) return
     if (kind === 'image') {
+      const plain = await fetchArtifactBytes(artifact)
+      if (state.artifactPreview !== preview) return
       preview.url = URL.createObjectURL(new Blob([plain], { type: artifactMime(artifact) }))
       preview.status = 'ready'
     } else if (kind === 'html') {
-      if (plain.length > 3 * 1024 * 1024) {
+      const declaredSize = Number(artifact.size)
+      if (Number.isFinite(declaredSize) && declaredSize > 3 * 1024 * 1024) {
         // HTML previews are all-or-nothing: do not truncate markup and render
         // a half-broken page. Show an explicit unsupported notice instead.
+        if (state.artifactPreview !== preview) return
         preview.unsupported = true
         preview.status = 'ready'
       } else {
-        preview.text = new TextDecoder('utf-8').decode(plain)
-        preview.url = URL.createObjectURL(new Blob([preview.text], { type: 'text/html; charset=utf-8' }))
-        preview.status = 'ready'
+        const plain = await fetchArtifactBytes(artifact)
+        if (state.artifactPreview !== preview) return
+        if (plain.length > 3 * 1024 * 1024) {
+          preview.unsupported = true
+          preview.status = 'ready'
+        } else {
+          preview.text = new TextDecoder('utf-8').decode(plain)
+          preview.url = URL.createObjectURL(new Blob([preview.text], { type: 'text/html; charset=utf-8' }))
+          preview.status = 'ready'
+        }
       }
     } else {
       const limit = 512 * 1024
-      let bytes = plain
-      if (bytes.length > limit) {
-        bytes = bytes.subarray(0, limit)
-        preview.truncated = true
-      }
+      const { bytes, truncated } = await fetchArtifactBytesLimited(artifact, limit)
+      if (state.artifactPreview !== preview) return
       let text = new TextDecoder('utf-8').decode(bytes)
       if (artifactMime(artifact).includes('json')) {
         try { text = JSON.stringify(JSON.parse(text), null, 2) } catch { /* keep raw text */ }
       }
+      preview.truncated = truncated || (Number.isFinite(artifact.size) && artifact.size > limit)
       preview.text = text
       preview.status = 'ready'
     }
@@ -1553,7 +1785,35 @@ function renderArtifactPreview() {
 /* Actions                                                             */
 /* ------------------------------------------------------------------ */
 
+function rememberListPosition(sessionId = null) {
+  if (state.view !== 'list') return
+  state.listScrollY = window.scrollY
+  state.listReturnSessionId = sessionId
+}
+
+function restoreListPosition() {
+  const sessionId = state.listReturnSessionId
+  const savedScrollY = state.listScrollY
+  requestAnimationFrame(() => {
+    if (sessionId) {
+      const card = [...document.querySelectorAll('.session-card')]
+        .find(element => element.dataset.sessionId === sessionId)
+      if (card) {
+        const topbar = document.querySelector('.topbar')
+        const offset = topbar ? topbar.getBoundingClientRect().height : 0
+        const top = card.getBoundingClientRect().top + window.scrollY - offset - 12
+        window.scrollTo(0, Math.max(0, top))
+        card.classList.add('jump-highlight')
+        setTimeout(() => card.classList.remove('jump-highlight'), 1800)
+        return
+      }
+    }
+    window.scrollTo(0, Math.max(0, Number(savedScrollY) || 0))
+  })
+}
+
 function openNewSession() {
+  rememberListPosition(null)
   state.composerPicker = null
   state.showRoundsSheet = false
   state.artifactsExpanded = false
@@ -1600,6 +1860,11 @@ function showSession(id) {
 function openSession(id) {
   const target = findSessionMeta(id)
   if (!target) return
+  if (state.view === 'list') {
+    rememberListPosition(target.origin === 'subagent'
+      ? (target.rootSessionId || target.parentSessionId || null)
+      : id)
+  }
   const currentId = state.activeSessionId
   if (currentId && currentId !== id) {
     const currentMeta = findSessionMeta(currentId)
@@ -1646,7 +1911,39 @@ function backToList() {
   state.pendingNewSessionId = null
   state.sessionStack = []
   render()
+  restoreListPosition()
 }
+
+function handleAndroidBack() {
+  if (state.artifactPreview) {
+    closeArtifactPreview()
+    return true
+  }
+  if (state.showRoundsSheet) {
+    closeRoundsSheet()
+    return true
+  }
+  if (state.showDeviceSheet) {
+    state.showDeviceSheet = false
+    render()
+    return true
+  }
+  if (state.composerPicker) {
+    closeComposerPicker()
+    return true
+  }
+  if (state.view === 'session') {
+    backFromSession()
+    return true
+  }
+  if (state.view === 'new') {
+    backToList()
+    return true
+  }
+  return false
+}
+
+window.__dshHandleBack = handleAndroidBack
 
 function toggleProcess(id) {
   if (state.expanded.has(id)) state.expanded.delete(id)
@@ -1893,6 +2190,7 @@ function renderSessionCard(index, session, options = {}) {
   meta.push(h('span', null, relTime(session.updatedAt)))
   return h('button', {
     type: 'button', class: 'session-card', key: session.id,
+    dataset: { sessionId: session.id },
     onClick: () => openSession(session.id),
   },
     h('div', { class: 's-title' }, session.title || '新会话'),
@@ -2789,8 +3087,17 @@ function renderTimelineItem(item) {
   if (item.type === 'subagent') return renderSubagentNotice(item)
   if (item.type === 'user') {
     const files = Array.isArray(item.files) ? item.files : []
+    const copyPayload = item.text || files.map(file => file.name || '未命名').join('\n')
     return h('div', { class: 'msg user', key: `u-${item.seq}` },
-      h('div', { class: 'msg-label' }, `你 · ${fmtTime(item.time)}`),
+      h('div', { class: 'msg-head' },
+        h('div', { class: 'msg-label' }, `你 · ${fmtTime(item.time)}`),
+        copyPayload
+          ? h('button', {
+              type: 'button', class: 'msg-copy', 'aria-label': '复制消息内容', title: '复制消息内容',
+              onClick: () => { void copyMessageText(copyPayload) },
+            }, '复制')
+          : null,
+      ),
       item.text ? h('div', null, item.text) : null,
       files.length > 0 ? h('div', { class: 'files' }, files.map((file, index) => h('span', { class: 'file-chip', key: index }, `${file.type === 'image' ? '图片' : '文件'}：${file.name || '未命名'}${file.bytes !== undefined ? ` · ${fmtBytes(file.bytes)}` : ''}`))) : null,
     )
@@ -2798,8 +3105,17 @@ function renderTimelineItem(item) {
   if (item.type === 'assistant') {
     const body = h('div', { class: 'msg-body' })
     body.appendChild(renderMarkdown(item.text || ''))
+    const copyPayload = item.text || ''
     return h('div', { class: 'msg assistant', key: `a-${item.seq}` },
-      h('div', { class: 'msg-label' }, `Assistant · ${fmtTime(item.time)}${item.interrupted ? ' · 已中断' : ''}`),
+      h('div', { class: 'msg-head' },
+        h('div', { class: 'msg-label' }, `Assistant · ${fmtTime(item.time)}${item.interrupted ? ' · 已中断' : ''}`),
+        copyPayload
+          ? h('button', {
+              type: 'button', class: 'msg-copy', 'aria-label': '复制消息内容', title: '复制消息内容',
+              onClick: () => { void copyMessageText(copyPayload) },
+            }, '复制')
+          : null,
+      ),
       body,
     )
   }
